@@ -402,7 +402,7 @@ def handle_put_journal_page(event, upload_id, owner):
     version_key = journal_page_version_key(owner, upload_id, next_revision)
     version = {'uploadId': version_key, 'userId': f'memory-book#{owner}', 'createdAt': now,
                'userCreatedAt': now, 'recordType': 'journal-page-version', 'journalId': upload_id,
-               'revision': next_revision, 'blocks': blocks, 'highlightPage': body['highlightPage']}
+               'revision': next_revision, 'blocks': blocks, 'highlightPage': body['highlightPage'], 'templateId': template_id}
     pointer = {'uploadId': pointer_key, 'userId': f'memory-book#{owner}',
                'createdAt': current.get('createdAt', now), 'userCreatedAt': current.get('userCreatedAt', now),
                'recordType': 'journal-page-latest', 'journalId': upload_id, 'revision': next_revision,
@@ -503,6 +503,7 @@ def daily_page_document(owner, day_key, zone):
     pointer_key, _ = journal_day_keys(owner, day_key, 0)
     pointer = table.get_item(Key={'uploadId': pointer_key}, ConsistentRead=True).get('Item') or {}
     revision, highlight_page, blocks, legacy_revisions = 0, False, [], {}
+    template_id = 'notebook-v1'
     if pointer:
         if pointer.get('userId') != f'memory-book#{owner}' or pointer.get('recordType') != 'journal-day-latest' or pointer.get('dayKey') != day_key:
             return None, 'Saved daily page is unavailable.'
@@ -513,6 +514,7 @@ def daily_page_document(owner, day_key, zone):
         version = table.get_item(Key={'uploadId': version_key}, ConsistentRead=True).get('Item') or {}
         if version.get('userId') != f'memory-book#{owner}' or version.get('recordType') != 'journal-day-version' or version.get('dayKey') != day_key or version.get('revision') != revision:
             return None, 'Saved daily page is unavailable.'
+        template_id = version.get('templateId', template_id)
         highlight_page = bool(version.get('highlightPage', False))
         active_ids = {source['id'] for source in sources}
         source_defaults = {block['id']: block for block in defaults}
@@ -549,7 +551,7 @@ def daily_page_document(owner, day_key, zone):
     day_date = datetime.combine(date.fromisoformat(day_key), day_time.min, zone).isoformat()
     return {'journalId': day_key, 'dayKey': day_key, 'timezone': str(zone), 'title': day_date,
             'date': day_date, 'revision': revision, 'blocks': blocks, 'highlightPage': highlight_page,
-            'sources': sources, 'legacyPageRevisions': legacy_revisions,
+            'sources': sources, 'legacyPageRevisions': legacy_revisions, 'templateId': template_id,
             'originalText': original_text}, None
 
 
@@ -575,7 +577,7 @@ def handle_put_daily_page(event, day_key, owner):
         date.fromisoformat(day_key)
         body = json.loads(event.get('body') or '{}')
     except (ValueError, TypeError): return respond(400, {'error': 'Invalid daily page request.'})
-    if not isinstance(body, dict) or set(body) != {'revision', 'blocks', 'highlightPage'} or isinstance(body.get('revision'), bool) or not isinstance(body.get('revision'), int) or body['revision'] < 0 or not isinstance(body.get('highlightPage'), bool):
+    if not isinstance(body, dict) or set(body) - {'revision', 'blocks', 'highlightPage', 'templateId'} or 'blocks' not in body or isinstance(body.get('revision'), bool) or not isinstance(body.get('revision'), int) or body['revision'] < 0 or not isinstance(body.get('highlightPage'), bool):
         return respond(400, {'error': 'Expected revision, blocks, and highlightPage.'})
     zone = ZoneInfo(zone_name)
     try: rows = journal_day_sources(owner, day_key, zone)
@@ -607,11 +609,14 @@ def handle_put_daily_page(event, day_key, owner):
     next_revision = actual + 1
     now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     _, version_key = journal_day_keys(owner, day_key, next_revision)
+    template_id = body.get('templateId', 'notebook-v1')
+    if not any(item.get('id') == template_id for item in memory_template_catalog().get('templates', [])):
+        return respond(400, {'error': 'Invalid daily page template.'})
     persisted_blocks = [{key: value for key, value in block.items() if key != 'text'} if block.get('source') else block for block in blocks]
     version = {'uploadId': version_key, 'userId': f'memory-book#{owner}', 'createdAt': now, 'userCreatedAt': now,
                'recordType': 'journal-day-version', 'dayKey': day_key, 'timezone': zone_name,
                'revision': next_revision, 'blocks': persisted_blocks, 'sources': [{'id': row['uploadId'], 'date': row['createdAt']} for row in rows],
-               'highlightPage': body['highlightPage']}
+               'highlightPage': body['highlightPage'], 'templateId': template_id}
     pointer = {'uploadId': pointer_key, 'userId': f'memory-book#{owner}', 'createdAt': current.get('createdAt', now),
                'userCreatedAt': current.get('userCreatedAt', now), 'recordType': 'journal-day-latest',
                'dayKey': day_key, 'timezone': zone_name, 'revision': next_revision, 'updatedAt': now}
@@ -1197,6 +1202,9 @@ def save_journal_page_book(owner, book_id, body, template_items):
             (end_day and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', end_day)) or
             (start_day and end_day and start_day > end_day)):
         return respond(400, {'error': 'Invalid date range'})
+    saved_days_only = body.get('savedDaysOnly', False)
+    if not isinstance(saved_days_only, bool):
+        return respond(400, {'error': 'Invalid saved-page setting'})
     excluded_days = body.get('excludedDays', [])
     if (not isinstance(excluded_days, list) or len(excluded_days) > 500 or
             any(not isinstance(day_key, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day_key) for day_key in excluded_days) or
@@ -1249,7 +1257,7 @@ def save_journal_page_book(owner, book_id, body, template_items):
         entries.append({'id': entry['id'], 'title': title_of(source), 'date': source.get('createdAt'), 'included': selected})
     saved = {
         'id': book_id, 'title': body['title'].strip(), 'subtitle': body['subtitle'],
-        'contentMode': 'journal-pages', 'includeHighlights': include_highlights,
+        'contentMode': 'journal-pages', 'includeHighlights': include_highlights, 'savedDaysOnly': saved_days_only,
         'templateId': template_id, 'theme': theme, 'texture': body.get('texture', 'Linen'),
         'fontSize': body['fontSize'], 'headingSize': body['headingSize'], 'coverBackground': body['coverBackground'],
         'coverFont': body['coverFont'], 'bodyFont': body['bodyFont'], 'textColor': body['textColor'],
@@ -1339,6 +1347,8 @@ def handle_put_memory_book(event, owner):
     if not isinstance(title, str) or not title.strip() or len(title) > 120 or not isinstance(entries, list) or len(entries) > 500:
         return respond(400, {'error': 'Invalid title or memory list'})
     template_items = memory_template_catalog().get('templates', [])
+    if body.get('contentMode') == 'journal-pages':
+        return save_journal_page_book(owner, book_id, body, template_items)
     templates_by_id = {item.get('id'): item for item in template_items if isinstance(item, dict) and isinstance(item.get('id'), str)}
     allowed_themes = {item.get('legacyTheme') for item in template_items if item.get('legacyTheme')}
     template_id = body.get('templateId')
@@ -1642,6 +1652,8 @@ def make_journal_page_export_snapshot(owner, book):
         group = day_groups[local_day]
         daily, daily_error = daily_page_document(owner, local_day, zone)
         if daily is None: return None, None, daily_error or 'A daily page is unavailable.', 409
+        if book.get('savedDaysOnly') and daily['revision'] == 0 and not any(daily['legacyPageRevisions'].values()):
+            continue
         sources_by_id = {source['id']: source for source in daily['sources']}
         if any(upload_id not in sources_by_id for upload_id in group['ids']):
             return None, None, 'A selected daily page changed. Reload the collection before exporting.', 409
@@ -1652,11 +1664,12 @@ def make_journal_page_export_snapshot(owner, book):
         local_date = datetime.combine(date.fromisoformat(local_day), day_time.min, zone).isoformat()
         entries.append({'id': local_day, 'title': local_day, 'date': local_date, 'included': True, 'records': daily['sources']})
         page_refs.append({'dayKey': local_day, 'pageRevision': daily['revision'], 'sourceIds': selected_source_ids,
-                          'legacyPageRevisions': legacy_revisions})
+                          'legacyPageRevisions': legacy_revisions,
+                          **({'templateId': daily['templateId']} if book.get('savedDaysOnly') else {})})
     if len(entries) > 500:
         return None, None, 'This export contains more than 500 daily pages. Narrow the date range.', 400
     if not entries:
-        return None, None, 'Add an included journal page before exporting.', 400
+        return None, None, 'No saved journal pages in this date range.' if book.get('savedDaysOnly') else 'Add an included journal page before exporting.', 400
     snapshot = {**book, 'entries': entries, 'pageRefs': page_refs}
     return snapshot, entries, None, None
 
@@ -1756,7 +1769,8 @@ def handle_memory_export_history(event, owner):
             query['ExclusiveStartKey'] = cursor
         page = table.query(**query)
         for item in page.get('Items', []):
-            if (item.get('recordType') == 'memory-export' and item.get('bookId') == book_id and
+            if (item.get('recordType') == 'memory-export' and item.get('status') != 'deleted' and
+                    item.get('bookId') == book_id and
                     item.get('userId') == f'memory-book#{owner}'):
                 items.append({'revision': int(item.get('revision', 0)),
                               'status': item.get('status', 'unknown'),
@@ -1766,6 +1780,42 @@ def handle_memory_export_history(event, owner):
             break
     items.sort(key=lambda item: (item['revision'], item['created_at']), reverse=True)
     return respond(200, {'exports': items[:50]})
+
+
+def handle_delete_memory_export(event, owner):
+    path = event.get('pathParameters') or {}
+    book_id, raw_revision = path.get('book_id', ''), path.get('revision', '')
+    if not UUID_RE.fullmatch(book_id) or not re.fullmatch(r'[1-9][0-9]{0,37}', str(raw_revision)):
+        return respond(400, {'error': 'Invalid export ID'})
+    revision = int(raw_revision)
+    key = {'uploadId': f'memory-export#{owner}#{book_id}#{revision}'}
+    namespace = f'memory-book#{owner}'
+    job = table.get_item(Key=key, ConsistentRead=True).get('Item', {})
+    if (job.get('userId') != namespace or job.get('recordType') != 'memory-export' or
+            job.get('bookId') != book_id or job.get('revision') != revision):
+        return respond(404, {'error': 'Export not found'})
+    if job.get('status') == 'deleted':
+        return respond(200, {'status': 'deleted'})
+    object_key = f'exports/{owner}/{book_id}/{revision}.pdf'
+    if job.get('status') != 'complete' or job.get('objectKey') != object_key:
+        return respond(409, {'error': 'Only completed PDFs can be deleted.'})
+    try:
+        delete_object_versions(object_key)
+    except (ClientError, BotoCoreError, RuntimeError):
+        return respond(503, {'error': 'Unable to delete this PDF. Try again.'})
+    # Keep the revision occupied so a repeated export request cannot recreate the file.
+    try:
+        table.update_item(
+            Key=key,
+            UpdateExpression='SET #s = :deleted REMOVE objectKey, bookSnapshot',
+            ConditionExpression='userId = :owner AND recordType = :type AND #s = :complete',
+            ExpressionAttributeNames={'#s': 'status'},
+            ExpressionAttributeValues={':owner': namespace, ':type': 'memory-export',
+                                       ':complete': 'complete', ':deleted': 'deleted'})
+    except ClientError as exc:
+        if exc.response.get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
+            raise
+    return respond(200, {'status': 'deleted'})
 
 
 def handle_memory_export_status(event, owner):
@@ -1800,7 +1850,10 @@ def handle_memory_export_status(event, owner):
         lambda_client.invoke(FunctionName=MEMORY_RENDERER_ARN, InvocationType='Event',
                              Payload=json.dumps({'owner': owner, 'book_id': book_id, 'revision': int(raw_revision)}).encode())
     if job.get('status') == 'complete' and job.get('objectKey') == f'exports/{owner}/{book_id}/{raw_revision}.pdf':
-        result['download_url'] = s3.generate_presigned_url('get_object', Params={'Bucket': BUCKET, 'Key': job['objectKey']}, ExpiresIn=300)
+        params = {'Bucket': BUCKET, 'Key': job['objectKey']}
+        result['preview_url'] = s3.generate_presigned_url('get_object', Params=params, ExpiresIn=300)
+        result['download_url'] = s3.generate_presigned_url(
+            'get_object', Params={**params, 'ResponseContentDisposition': 'attachment; filename="reverie-journal.pdf"'}, ExpiresIn=300)
     return respond(200, result)
 
 
@@ -1834,98 +1887,6 @@ def handle_memory_export_retry(event, owner):
                              Payload=json.dumps({'owner': owner, 'book_id': book_id, 'revision': revision}).encode())
     return respond(202, {'book_id': book_id, 'revision': revision, 'status': job.get('status', 'unknown')})
 
-
-QUICK_TEMPLATES = {'Minimalist', 'Vintage', 'Scrapbook', 'Classic diary', 'Editorial'}
-
-def handle_quick_export(event, owner):
-    try:
-        body = json.loads(event.get('body') or '{}')
-        if not isinstance(body, dict):
-            raise ValueError()
-        start, end, zone, template, rid = (body.get(key) for key in ('start_date', 'end_date', 'timezone', 'template', 'request_key'))
-        first_day, last_day = date.fromisoformat(start), date.fromisoformat(end)
-        if (first_day.isoformat() != start or last_day.isoformat() != end or
-                not 0 <= (last_day - first_day).days <= 365 or
-                not isinstance(template, str) or template not in QUICK_TEMPLATES or
-                not isinstance(rid, str) or not UUID_RE.fullmatch(rid) or valid_timezone(zone) is None):
-            raise ValueError()
-        tz = ZoneInfo(zone)
-        lower, upper = (
-            datetime.combine(day, day_time.min, tz).astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-            for day in (first_day, last_day + timedelta(days=1))
-        )
-    except (ValueError, TypeError, OverflowError, ZoneInfoNotFoundError):
-        return respond(400, {'error': 'Choose a valid date range, time zone and template (up to one year).'})
-    if not MEMORY_RENDERER_ARN: return respond(503,{'error':'PDF export is not configured yet.'})
-    key={'uploadId':f'quick-export#{owner}#{rid}'}; job=table.get_item(Key=key,ConsistentRead=True).get('Item')
-    if job and job.get('userId')!=f'memory-book#{owner}': return respond(404,{'error':'Export not found.'})
-    if job:
-        previous=job.get('snapshot') or {}
-        if any(previous.get(k)!=v for k,v in (('startDate',start),('endDate',end),('timezone',zone),('template',template))): return respond(409,{'error':'This export request key is already bound to different settings.'})
-    if not job:
-        marker=table.get_item(Key={'uploadId':f'account#{owner}'},ConsistentRead=True).get('Item')
-        if marker: return respond(403,{'error':'Account deletion is in progress.'})
-        entries=[]; cursor=None
-        while True:
-            args = {
-                'IndexName': 'userId-createdAt-index',
-                'KeyConditionExpression': Key('userId').eq(owner) & Key('userCreatedAt').between(lower, upper),
-                'ScanIndexForward': True,
-                'Limit': 100,
-            }
-            if cursor: args['ExclusiveStartKey']=cursor
-            page=table.query(**args)
-            for row in page.get('Items',[]):
-                if row.get('userId') != owner or row.get('status') != 'completed' or not row.get('transcriptKey'):
-                    continue
-                try:
-                    stamp = datetime.fromisoformat(row['createdAt'].replace('Z', '+00:00'))
-                except (KeyError, ValueError, AttributeError):
-                    continue
-                if stamp.tzinfo is None:
-                    continue
-                if start<=stamp.astimezone(tz).date().isoformat()<=end: entries.append({'id':row['uploadId'],'title':title_of(row),'date':row['createdAt'],'transcriptKey':row.get('transcriptKey')})
-                if len(entries)>500: return respond(400,{'error':'This range contains more than 500 journals. Narrow the date range.'})
-            cursor=page.get('LastEvaluatedKey')
-            if not cursor: break
-        if not entries: return respond(400,{'error':'No completed journal transcripts were found in this date range.'})
-        entries.sort(key=lambda entry:(entry['date'],entry['id']))
-        now=datetime.now(timezone.utc).isoformat(); snap={'journalIds':[entry['id'] for entry in entries],'startDate':start,'endDate':end,'timezone':zone,'template':template}
-        try: table.put_item(Item={'uploadId':key['uploadId'],'userId':f'memory-book#{owner}','recordType':'quick-export','status':'queued','snapshot':snap,'createdAt':now,'updatedAt':now,'userCreatedAt':now},ConditionExpression='attribute_not_exists(uploadId)')
-        except ClientError as exc:
-            if exc.response['Error']['Code']!='ConditionalCheckFailedException': raise
-        job=table.get_item(Key=key,ConsistentRead=True).get('Item')
-    if job.get('status')=='failed':
-        try: table.update_item(Key=key,UpdateExpression='SET #s=:q REMOVE #e',ConditionExpression='#s=:f AND userId=:o',ExpressionAttributeNames={'#s':'status','#e':'error'},ExpressionAttributeValues={':q':'queued',':f':'failed',':o':f'memory-book#{owner}'})
-        except ClientError: pass
-        job=table.get_item(Key=key,ConsistentRead=True).get('Item',job)
-    if job.get('status')=='queued': lambda_client.invoke(FunctionName=MEMORY_RENDERER_ARN,InvocationType='Event',Payload=json.dumps({'action':'quick_export','owner':owner,'job_id':rid}).encode())
-    return respond(202,{'job_id':rid,'status':job.get('status')})
-
-def handle_quick_export_status(event, owner):
-    rid=(event.get('pathParameters') or {}).get('job_id','')
-    if not UUID_RE.fullmatch(rid): return respond(400,{'error':'Invalid export ID.'})
-    if account_marker(owner): return respond(403,{'error':'Account deletion is in progress.'})
-    job=table.get_item(Key={'uploadId':f'quick-export#{owner}#{rid}'},ConsistentRead=True).get('Item')
-    if not job or job.get('userId')!=f'memory-book#{owner}' or job.get('recordType')!='quick-export': return respond(404,{'error':'Export not found.'})
-    if job.get('status')=='rendering':
-        updated=job.get('updatedAt',job.get('createdAt',''))
-        try: stale=(datetime.now(timezone.utc)-datetime.fromisoformat(updated.replace('Z','+00:00'))).total_seconds()>1800
-        except (ValueError,TypeError): stale=False
-        if stale:
-            try: table.update_item(Key={'uploadId':f'quick-export#{owner}#{rid}'},UpdateExpression='SET #s=:q',ConditionExpression='#s=:r AND userId=:o',ExpressionAttributeNames={'#s':'status'},ExpressionAttributeValues={':q':'queued',':r':'rendering',':o':f'memory-book#{owner}'})
-            except ClientError: pass
-            job=table.get_item(Key={'uploadId':f'quick-export#{owner}#{rid}'},ConsistentRead=True).get('Item',job)
-    if job.get('status')=='queued': lambda_client.invoke(FunctionName=MEMORY_RENDERER_ARN,InvocationType='Event',Payload=json.dumps({'action':'quick_export','owner':owner,'job_id':rid}).encode())
-    result={'job_id':rid,'status':job.get('status')}
-    if job.get('status') == 'complete' and job.get('objectKey') == f'exports/{owner}/quick/{rid}.pdf':
-        result['download_url'] = s3.generate_presigned_url(
-            'get_object',
-            Params={'Bucket': BUCKET, 'Key': job['objectKey'],
-                    'ResponseContentDisposition': 'attachment; filename="reverie-journal.pdf"'},
-            ExpiresIn=300,
-        )
-    return respond(200,result)
 
 def handle_memory_rewrite(event, owner):
     params = event.get('pathParameters') or {}
@@ -2409,10 +2370,6 @@ def handler(event, context):
         return handle_put_profile(event, owner)
     if route == 'GET /memory-books':
         return handle_memory_books(event, owner)
-    if route == 'POST /journal-exports':
-        return handle_quick_export(event, owner)
-    if route == 'GET /journal-exports/{job_id}':
-        return handle_quick_export_status(event, owner)
     if route == 'GET /memory-narratives':
         return handle_get_memory_narratives(event, owner)
     if route == 'PUT /memory-books/{book_id}':
@@ -2423,6 +2380,8 @@ def handler(event, context):
         return handle_memory_export(event, owner)
     if route == 'GET /memory-books/{book_id}/exports':
         return handle_memory_export_history(event, owner)
+    if route == 'DELETE /memory-books/{book_id}/exports/{revision}':
+        return handle_delete_memory_export(event, owner)
     if route == 'GET /memory-books/{book_id}/exports/{revision}':
         return handle_memory_export_status(event, owner)
     if route == 'POST /memory-books/{book_id}/exports/{revision}/retry':

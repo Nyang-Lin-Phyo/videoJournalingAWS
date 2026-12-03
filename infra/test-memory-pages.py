@@ -95,7 +95,7 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
     note = {'id': 'private-note-1', 'kind': 'text', 'width': 'half',
             'text': 'A small added note.', 'highlight': 'small', 'widthPercent': 60, 'style': 'note', 'name': 'Private note', 'layer': 1}
     event = {'queryStringParameters': {'timezone': 'UTC'},
-             'body': json.dumps({'revision': 0, 'highlightPage': True, 'blocks': blocks + [note]})}
+             'body': json.dumps({'revision': 0, 'highlightPage': True, 'templateId': 'notebook-v1', 'blocks': blocks + [note]})}
     with patch.object(api, 'journal_day_sources', return_value=ROWS), \
          patch.object(api, 'saved_transcript', side_effect=saved_transcript), \
          patch.object(api, 'daily_page_document', return_value=({'revision': 1}, None)):
@@ -106,6 +106,7 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
         version = next(item['Put']['Item'] for item in transaction
                        if item.get('Put', {}).get('Item', {}).get('recordType') == 'journal-day-version')
         assert version['revision'] == 1 and version['highlightPage'] is True
+        assert version['templateId'] == 'notebook-v1'
         assert version['blocks'][-1]['highlight'] == 'small'
         assert version['blocks'][-1]['widthPercent'] == 60
         assert version['blocks'][-1]['name'] == 'Private note' and version['blocks'][-1]['layer'] == 1
@@ -118,11 +119,11 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
 
 
 def test_export_pins_the_daily_revision_and_groups_recordings():
-    book = {'contentMode': 'journal-pages', 'revision': 7, 'timezone': 'UTC',
+    book = {'contentMode': 'journal-pages', 'savedDaysOnly': True, 'revision': 7, 'timezone': 'UTC',
             'dateStart': DAY, 'dateEnd': DAY, 'excludedDays': [],
             'entries': [{'id': row['uploadId'], 'title': 'Old title',
                          'date': row['createdAt'], 'included': True} for row in ROWS]}
-    daily = {'revision': 3, 'sources': [
+    daily = {'revision': 3, 'templateId': 'notebook-v1', 'sources': [
         {'id': row['uploadId'], 'title': row['title'], 'date': row['createdAt']} for row in ROWS],
         'legacyPageRevisions': {}, 'blocks': source_blocks()}
     with patch.object(api, 'find_journal', side_effect=lambda upload_id, owner:
@@ -133,8 +134,24 @@ def test_export_pins_the_daily_revision_and_groups_recordings():
     assert len(entries) == 1 and entries[0]['id'] == DAY
     assert [record['title'] for record in entries[0]['records']] == ['Morning memory', 'Evening memory']
     assert snapshot['pageRefs'] == [{'dayKey': DAY, 'pageRevision': 3,
-                                    'sourceIds': [FIRST_ID, SECOND_ID], 'legacyPageRevisions': {}}]
+                                    'sourceIds': [FIRST_ID, SECOND_ID], 'legacyPageRevisions': {}, 'templateId': 'notebook-v1'}]
     assert snapshot['entries'] == entries
+    draft = {**daily, 'revision': 0, 'legacyPageRevisions': dict.fromkeys([FIRST_ID, SECOND_ID], 0)}
+    with patch.object(api, 'find_journal', side_effect=lambda upload_id, owner:
+                      next(row for row in ROWS if row['uploadId'] == upload_id)), \
+         patch.object(api, 'daily_page_document', return_value=(draft, None)):
+        _, _, error, status = api.make_journal_page_export_snapshot(OWNER, book)
+    assert status == 400 and error == 'No saved journal pages in this date range.'
+
+
+
+def test_page_book_put_routes_to_daily_validation():
+    book_id = FIRST_ID
+    book = {'id': book_id, 'title': 'My days', 'contentMode': 'journal-pages', 'entries': []}
+    event = {'pathParameters': {'book_id': book_id}, 'body': json.dumps(book)}
+    with patch.object(api, 'save_journal_page_book', return_value=api.respond(200, book)) as save:
+        assert api.handle_put_memory_book(event, OWNER)['statusCode'] == 200
+        assert save.call_args.args[:3] == (OWNER, book_id, book)
 
 
 def test_optional_layer_names_survive_validation_and_locked_transcript_text_stays_exact():
@@ -169,6 +186,7 @@ if __name__ == '__main__':
     test_daily_page_rejects_tampered_transcript_and_foreign_photos()
     test_daily_page_revision_saves_notes_and_checks_stale_writes()
     test_export_pins_the_daily_revision_and_groups_recordings()
+    test_page_book_put_routes_to_daily_validation()
     test_legacy_journal_page_delete_cleans_pointer_and_versions()
     test_optional_layer_names_survive_validation_and_locked_transcript_text_stays_exact()
     print('PASS daily source preservation, tamper rejection, photo ownership, and immutable revisions')

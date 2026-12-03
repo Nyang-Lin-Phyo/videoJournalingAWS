@@ -100,6 +100,7 @@ api.table.query.return_value = {'Items': [
     {'userId': f'memory-book#{owner}', 'recordType': 'memory-export', 'bookId': book_id, 'revision': 2, 'status': 'complete', 'createdAt': '2026-11-22T01:00:00Z', 'objectKey': 'private/key.pdf'},
     {'userId': f'memory-book#{owner}', 'recordType': 'memory-export', 'bookId': 'ffffffff-ffff-ffff-ffff-ffffffffffff', 'revision': 4, 'status': 'complete'},
     {'userId': f'memory-book#other', 'recordType': 'memory-export', 'bookId': book_id, 'revision': 9, 'status': 'complete'},
+    {'userId': f'memory-book#{owner}', 'recordType': 'memory-export', 'bookId': book_id, 'revision': 3, 'status': 'deleted'},
 ], 'LastEvaluatedKey': None}
 listing = api.handle_memory_export_history({'pathParameters': {'book_id': book_id}}, owner)
 assert listing['statusCode'] == 200
@@ -113,3 +114,34 @@ assert 'GET /memory-books/{book_id}/exports' in routes and 'GET /memory-books/{b
 print('PASS namespaced owner query, revision conflicts, empty Dynamo values, and approval gate')
 print('PASS failed PDF retries stay bound to the original owner, book, revision snapshot, and JWT route')
 print('PASS owner-scoped deletion tombstone, deterministic job cleanup, and private export-prefix sweep')
+
+# Deleting one finished PDF removes only versions of its exact S3 key.
+route = 'DELETE /memory-books/{book_id}/exports/{revision}'
+assert route in routes and route in dispatch
+api.table = MagicMock()
+api.s3 = MagicMock()
+object_key = f'exports/{owner}/{book_id}/2.pdf'
+job = {'userId': f'memory-book#{owner}', 'recordType': 'memory-export', 'bookId': book_id,
+       'revision': 2, 'status': 'complete', 'objectKey': object_key}
+delete_event = {'pathParameters': {'book_id': book_id, 'revision': '2'}}
+api.table.get_item.return_value = {'Item': {**job, 'userId': 'memory-book#other'}}
+assert api.handle_delete_memory_export(delete_event, owner)['statusCode'] == 404
+api.table.get_item.return_value = {'Item': {**job, 'status': 'rendering'}}
+assert api.handle_delete_memory_export(delete_event, owner)['statusCode'] == 409
+assert not api.s3.list_object_versions.called
+api.table.get_item.return_value = {'Item': job}
+api.s3.list_object_versions.return_value = {'Versions': [
+    {'Key': object_key, 'VersionId': 'v1'}, {'Key': object_key + '.other', 'VersionId': 'v2'},
+]}
+api.s3.delete_objects.return_value = {'Errors': [{'Code': 'AccessDenied'}]}
+assert api.handle_delete_memory_export(delete_event, owner)['statusCode'] == 503
+assert not api.table.update_item.called
+api.s3.delete_objects.return_value = {}
+assert api.handle_delete_memory_export(delete_event, owner)['statusCode'] == 200
+assert api.s3.delete_objects.call_args.kwargs['Delete']['Objects'] == [{'Key': object_key, 'VersionId': 'v1'}]
+assert api.table.update_item.call_args.kwargs['ExpressionAttributeValues'][':deleted'] == 'deleted'
+api.table.get_item.return_value = {'Item': {**job, 'status': 'deleted'}}
+api.s3.reset_mock()
+assert api.handle_delete_memory_export(delete_event, owner)['statusCode'] == 200
+assert not api.s3.list_object_versions.called
+print('PASS individual PDF deletion, ownership, exact object versions, and retries')

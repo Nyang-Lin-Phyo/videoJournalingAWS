@@ -421,7 +421,7 @@ def resolve_journal_page_snapshots(owner, book):
             raise ValueError('The selected journal pages exceed the 5 MiB export text limit')
         pages.append({'journalId': day_key, 'revision': page_revision, 'title': entry.get('title'),
                       'date': entry.get('date'), 'blocks': blocks, 'highlightPage': highlight_page,
-                      'sources': entry.get('records', [])})
+                      'sources': entry.get('records', []), 'templateId': ref.get('templateId')})
     if len(photo_ids) > 50:
         raise ValueError('Too many page photos in one book')
     return pages, photo_ids
@@ -643,7 +643,20 @@ def render_journal_pages_html(book, pages, image_urls):
     treatment = daily_style.get('treatment', 'daily-notes')
     if not all(re.fullmatch(r'#[0-9a-fA-F]{6}', str(color)) for color in (accent, note_background, note_border, photo_border)):
         raise ValueError('A daily print template style is invalid')
+    def day_style(template_id):
+        style = memory_template({'templateId': template_id}).get('dailyPrint', {})
+        colors = {key: value for key, value in style.items()
+                  if key in ('accent', 'noteBackground', 'noteBorder', 'photoBorder')
+                  and re.fullmatch(r'#[0-9a-fA-F]{6}', str(value))}
+        properties = ''.join(f'--{key}:{value};' for key, value in colors.items())
+        if 'accent' in colors:
+            properties += f'--pattern-ink:{colors["accent"]}22;'
+        return ' treatment-' + html.escape(style.get('treatment', 'daily-notes'), quote=True), properties
+
     include_highlights = book.get('includeHighlights') is True
+    saved_days_only = book.get('savedDaysOnly') is True
+    show_highlights = include_highlights or saved_days_only
+    font_unit = 'px' if saved_days_only else 'pt'
     grouped_days = []
     day_lookup = {}
     highlight_items = []
@@ -687,7 +700,7 @@ def render_journal_pages_html(book, pages, image_urls):
             except (TypeError, ValueError):
                 raise ValueError('A page block layout is invalid')
             layer = block.get('layer')
-            if layer is not None and (isinstance(layer, bool) or not isinstance(layer, int) or not 1 <= layer <= 500):
+            if layer is not None and (isinstance(layer, bool) or not isinstance(layer, (int, Decimal)) or int(layer) != layer or not 1 <= layer <= 500):
                 raise ValueError('A page layer is invalid')
             # Layers do not change source order, only the drawing order when blocks overlap.
             z_index = 600 - (layer if layer is not None else len(page['blocks']))
@@ -701,12 +714,12 @@ def render_journal_pages_html(book, pages, image_urls):
                         int(font_size) != font_size or not 10 <= int(font_size) <= 32):
                     raise ValueError('A page text size is invalid')
                 font_size = int(font_size)
-                highlight = block.get('highlight') if include_highlights else None
+                highlight = block.get('highlight') if show_highlights else None
                 if highlight is not None and (not isinstance(highlight, str) or highlight not in text):
                     raise ValueError('A selected sentence no longer matches its page block')
                 if block.get('style') == 'note':
                     block_class += ' block-note'
-                block_html.append(f'<div class="{block_class} block-text" style="{layout_style};font-size:{font_size}pt">{highlighted_text_html(text, highlight)}</div>')
+                block_html.append(f'<div class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{highlighted_text_html(text, highlight)}</div>')
                 if include_highlights and highlight:
                     highlight_items.append(f'<li class="sentence-highlight"><blockquote>{html.escape(highlight)}</blockquote>{reference}</li>')
             elif block.get('kind') == 'image':
@@ -715,7 +728,7 @@ def render_journal_pages_html(book, pages, image_urls):
                 if not image or not image.startswith('data:image/jpeg;base64,'):
                     raise ValueError('A selected page image is unavailable')
                 caption = html.escape(str(block.get('caption', '')))
-                highlighted = ' image-highlight' if include_highlights and block.get('highlight') is True else ''
+                highlighted = ' image-highlight' if show_highlights and block.get('highlight') is True else ''
                 caption_html = f'<figcaption>{caption}</figcaption>' if caption else ''
                 block_html.append(f'<figure class="{block_class} block-image{highlighted}" style="{layout_style}"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
                 if include_highlights and block.get('highlight') is True:
@@ -723,22 +736,23 @@ def render_journal_pages_html(book, pages, image_urls):
             else:
                 raise ValueError('A page block kind is invalid')
         if day_key not in day_lookup:
-            day_lookup[day_key] = {'date': display_date, 'records': [], 'highlight': False}
+            day_lookup[day_key] = {'date': display_date, 'records': [], 'highlight': False, 'templateId': page.get('templateId')}
             grouped_days.append(day_lookup[day_key])
         day_group = day_lookup[day_key]
         day_group['records'].append(
-            f'<div class="journal-day-record">'
-            f'<h2>{title}</h2>'
+            f'<div class="journal-day-record">' +
+            (f'<h2>{title}</h2>' if not saved_days_only else '') +
             f'<div class="journal-page-blocks">{"".join(block_html)}</div>'
             f'</div>'
         )
-        day_group['highlight'] = day_group['highlight'] or (include_highlights and page.get('highlightPage') is True)
+        day_group['highlight'] = day_group['highlight'] or (show_highlights and page.get('highlightPage') is True)
     sections = []
     for day_index, day_group in enumerate(grouped_days):
         page_highlight = ' page-highlight' if day_group['highlight'] else ''
         first_class = ' first-page' if day_index == 0 else ''
         date_label = html.escape(day_group['date'])
-        sections.append(f'<section class="journal-page journal-day-page{first_class}{page_highlight}"><header class="journal-page-header">'
+        template_class, properties = day_style(day_group['templateId']) if day_group['templateId'] else (' treatment-' + html.escape(str(treatment), quote=True), '')
+        sections.append(f'<section class="journal-page journal-day-page{first_class}{page_highlight}{template_class}" style="{properties}"><header class="journal-page-header">'
                         f'<h1>{date_label}</h1></header>'
                         f'<div class="journal-day-records">{"".join(day_group["records"])}</div></section>')
     appendix = ''
@@ -748,33 +762,33 @@ def render_journal_pages_html(book, pages, image_urls):
       * {{ box-sizing:border-box }} body {{ margin:0; color:{ink}; background:{paper}; font-family:{body_font}; font-size:12pt; line-height:1.55 }}
       .journal-page {{ page-break-before:always; break-before:page; padding:0 0 4mm; overflow-wrap:anywhere }}
       .journal-page.first-page {{ page-break-before:auto; break-before:auto }}
-      .journal-page-header {{ border-bottom:1px solid {accent}; margin:0 0 8mm; padding:0 0 4mm }}
+      .journal-page-header {{ border-bottom:1px solid var(--accent,{accent}); margin:0 0 8mm; padding:0 0 4mm }}
       .journal-page-header time {{ display:block; color:#796b62; font-size:9.5pt; margin-bottom:2mm }}
-      .journal-page-header h1 {{ margin:0; color:{accent}; font-family:{heading_font}; font-size:25pt; font-weight:normal; line-height:1.2 }}
+      .journal-page-header h1 {{ margin:0; color:var(--accent,{accent}); font-family:{heading_font}; font-size:25pt; font-weight:normal; line-height:1.2 }}
       .journal-day-record {{ margin:0 0 7mm }} .journal-day-record h2 {{ margin:0 0 3mm; color:{ink}; font-family:{heading_font}; font-size:13pt; font-weight:600; line-height:1.25 }}
       .journal-page-blocks {{ font-size:0; line-height:normal }}
-      .journal-source-heading {{ clear:both; margin:7mm 0 2mm; color:{accent}; font-family:{heading_font}; font-size:12pt; font-weight:normal }}
+      .journal-source-heading {{ clear:both; margin:7mm 0 2mm; color:var(--accent,{accent}); font-family:{heading_font}; font-size:12pt; font-weight:normal }}
       .page-block {{ display:block; min-width:0; margin:0 0 6mm; color:{ink}; font-size:12pt; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; orphans:2; widows:2 }}
       .width-full {{ width:100% }} .width-wide {{ width:74% }} .width-half {{ width:49% }}
-      .block-note {{ padding:4mm 5mm; background:{note_background}; border-left:1.2mm solid {note_border}; color:#5e5149; font-style:italic }}
-      .block-image {{ white-space:normal; text-align:center; break-inside:avoid; page-break-inside:avoid; padding:2mm; border:1px solid {photo_border} }}
+      .block-note {{ padding:4mm 5mm; background:var(--noteBackground,{note_background}); border-left:1.2mm solid var(--noteBorder,{note_border}); color:#5e5149; font-style:italic }}
+      .block-image {{ white-space:normal; text-align:center; break-inside:avoid; page-break-inside:avoid; padding:2mm; border:1px solid var(--photoBorder,{photo_border}) }}
       .block-image img {{ display:block; width:100%; max-width:100%; max-height:155mm; object-fit:contain; margin:0 auto }}
       .block-image figcaption {{ margin-top:2mm; color:#75675e; font-size:10pt; text-align:center }}
       .image-highlight {{ outline:1.2mm solid #ead6a2; outline-offset:1mm }}
       .page-highlight .journal-page-header {{ border-bottom:1.2mm solid #ead6a2 }}
-      .page-highlight .journal-page-header::after {{ content:'Selected page'; display:block; color:{accent}; font-size:8pt; letter-spacing:.08em; text-transform:uppercase; margin-top:2mm }}
-      .highlights-page {{ page-break-before:always; break-before:page }} .highlights-page h1 {{ color:{accent}; font-family:{heading_font}; font-size:26pt; font-weight:normal }}
+      .page-highlight .journal-page-header::after {{ content:'Selected page'; display:block; color:var(--accent,{accent}); font-size:8pt; letter-spacing:.08em; text-transform:uppercase; margin-top:2mm }}
+      .highlights-page {{ page-break-before:always; break-before:page }} .highlights-page h1 {{ color:var(--accent,{accent}); font-family:{heading_font}; font-size:26pt; font-weight:normal }}
       .highlights-page ol {{ list-style:none; margin:8mm 0 0; padding:0 }} .highlights-page li {{ margin:0 0 8mm; padding:0 0 5mm; border-bottom:1px solid #e4ddd6; break-inside:avoid }}
       .highlights-page li small {{ display:block; margin-top:1mm; color:#786b63; font-size:9pt }} .highlights-page blockquote {{ margin:0; border-left:1mm solid #ead6a2; padding-left:4mm; font-size:13pt }}
       .highlights-page .photo-highlight img {{ display:block; max-width:55mm; max-height:45mm; object-fit:contain; margin-bottom:2mm }}
       .highlights-page .whole-page-highlight p {{ margin:2mm 0 0; color:#665951 }}
-      .eyebrow {{ color:{accent}; font-size:8pt; letter-spacing:.08em; text-transform:uppercase }}
+      .eyebrow {{ color:var(--accent,{accent}); font-size:8pt; letter-spacing:.08em; text-transform:uppercase }}
       mark {{ background:#f4df91; color:inherit; padding:0 .04em }}
-      body.treatment-field-journal .journal-page {{ background-image:radial-gradient({accent}22 .55px,transparent .55px); background-size:4mm 4mm }}
-      body.treatment-photo-album .journal-page-header {{ text-align:center; border-bottom-width:2px }}
-      body.treatment-story-letter .journal-page-header {{ border-bottom:2px double {accent}; padding-bottom:6mm }}
-      body.treatment-minimal-record .journal-page-header {{ border-bottom:0; border-left:2mm solid {accent}; padding-left:5mm }}
-      body.treatment-notebook .journal-page {{ background-image:repeating-linear-gradient(transparent 0,transparent 8mm,{accent}16 8.1mm,transparent 8.3mm) }}'''
+      .journal-page.treatment-field-journal {{ background-image:radial-gradient(var(--pattern-ink,{accent}22) .55px,transparent .55px); background-size:4mm 4mm }}
+      .treatment-photo-album .journal-page-header {{ text-align:center; border-bottom-width:2px }}
+      .treatment-story-letter .journal-page-header {{ border-bottom:2px double var(--accent,{accent}); padding-bottom:6mm }}
+      .treatment-minimal-record .journal-page-header {{ border-bottom:0; border-left:2mm solid var(--accent,{accent}); padding-left:5mm }}
+      .journal-page.treatment-notebook {{ background-image:repeating-linear-gradient(transparent 0,transparent 8mm,var(--pattern-ink,{accent}16) 8.1mm,transparent 8.3mm) }}'''
     return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body class="treatment-' + html.escape(str(treatment)) + '">' + ''.join(sections) + appendix + '</body></html>'
 
 
@@ -799,86 +813,9 @@ def measure_notebook_writing_heights(document, book):
     return heights
 
 
-def render_quick_html(snapshot, entries):
-    themes={'Minimalist':('#ffffff','#262626','DejaVu Sans'),'Vintage':('#f4e8cf','#563c2d','DejaVu Serif'),'Scrapbook':('#fff8e9','#543c35','DejaVu Sans'),'Classic diary':('#fffefa','#43332e','DejaVu Serif'),'Editorial':('#f8f8f5','#222c37','DejaVu Serif')}
-    theme=snapshot.get('template','Minimalist')
-    if theme not in themes: raise ValueError('Unsupported template')
-    paper,ink,font=themes[theme]
-    try: zone=ZoneInfo(snapshot['timezone'])
-    except Exception: raise ValueError('Invalid timezone')
-    blocks=[]
-    for entry in entries:
-        day=datetime.fromisoformat(entry['date'].replace('Z','+00:00')).astimezone(zone).date().isoformat()
-        paragraphs=''.join('<p>'+html.escape(part)+'</p>' for part in entry['text'].split('\n\n') if part.strip())
-        blocks.append(f'<article><time>{html.escape(day)}</time><h2>{html.escape(entry["title"])}</h2>{paragraphs}</article>')
-    css=f'''@page{{size:A4;margin:20mm 20mm 24mm;@bottom-center{{content:counter(page);color:#8a776b;font-size:9pt}}}}body{{font:12pt/1.55 "{font}";color:{ink};background:{paper}}}h1{{font-size:26pt;font-weight:normal}}h2{{font-size:18pt;font-weight:normal;margin:3mm 0}}article{{border-bottom:1px solid #c8b7a8;padding:7mm 0;break-inside:auto}}article:first-of-type{{border-top:1px solid #c8b7a8}}time{{font-size:10pt;color:#75675e}}p{{white-space:pre-wrap;overflow-wrap:anywhere;margin:2mm 0 4mm}}'''
-    if theme=='Vintage': css+='body{background-image:linear-gradient(135deg,#f4e8cf,#efe0c2)}'
-    if theme=='Scrapbook': css+='article{border:1px dashed #b98b72;padding:8mm;margin:5mm 0;background:#fffaf1}'
-    if theme=='Classic diary': css+='article{border-left:2px solid #b98b72;padding-left:7mm}'
-    if theme=='Editorial': css+='h1{border-left:4mm solid #ad7562;padding-left:6mm}article{border-bottom:2px solid #d8d8d2}'
-    title=f'Journal · {snapshot["startDate"]} – {snapshot["endDate"]}'
-    return '<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><h1>'+html.escape(title)+'</h1>'+''.join(blocks)+'</body></html>'
-
-
-def quick_chronological(entries):
-    return sorted(entries, key=lambda entry:(entry['date'],entry['id']))
-
-
 def handler(event, context):
     if event.get('action') == 'normalize_photo':
         return normalize_photo(event['owner'], event['photo_id'])
-    if event.get('action') == 'quick_export':
-        owner, rid = event['owner'], event['job_id']
-        job_id=f'quick-export#{owner}#{rid}'; key={'uploadId':job_id}
-        if table.get_item(Key={'uploadId':f'account#{owner}'},ConsistentRead=True).get('Item'): return {'ignored':True}
-        try:
-            table.update_item(Key=key,UpdateExpression='SET #s=:rendering,updatedAt=:now,leaseExpiresAt=:lease',ConditionExpression='userId=:owner AND #s=:queued',ExpressionAttributeNames={'#s':'status'},ExpressionAttributeValues={':owner':f'memory-book#{owner}',':queued':'queued',':rendering':'rendering',':now':datetime.now(timezone.utc).isoformat(),':lease':int(datetime.now(timezone.utc).timestamp())+1800})
-        except ClientError as exc:
-            if exc.response['Error']['Code']=='ConditionalCheckFailedException': return {'duplicate':True}
-            raise
-        try:
-            if table.get_item(Key={'uploadId':f'account#{owner}'},ConsistentRead=True).get('Item'): return {'ignored':True}
-            job=table.get_item(Key=key,ConsistentRead=True).get('Item') or {}; snap=job.get('snapshot') or {}
-            journal_ids=snap.get('journalIds',[])
-            if job.get('userId')!=f'memory-book#{owner}' or job.get('recordType')!='quick-export' or not isinstance(journal_ids,list) or len(journal_ids)>500: raise ValueError('Invalid export snapshot')
-            zone=ZoneInfo(snap['timezone']); entries=[]; total=0
-            for journal_id in journal_ids:
-                source=table.get_item(Key={'uploadId':journal_id},ConsistentRead=True).get('Item')
-                if not source or source.get('userId') != owner or source.get('status') != 'completed':
-                    continue
-                stamp=datetime.fromisoformat(str(source.get('createdAt','')).replace('Z','+00:00'))
-                local_day=stamp.astimezone(zone).date().isoformat()
-                if not snap['startDate'] <= local_day <= snap['endDate']:
-                    continue
-                transcript_key=source.get('transcriptKey')
-                expected=(f"transcripts/{owner}/{journal_id}.txt",f"transcripts/{journal_id}.txt")
-                if transcript_key not in expected:
-                    continue
-                try:
-                    obj = s3.get_object(Bucket=BUCKET, Key=transcript_key)
-                except ClientError as exc:
-                    if exc.response['Error']['Code'] in ('NoSuchKey', '404', 'NotFound'):
-                        continue
-                    raise
-                with obj['Body'] as body: raw=body.read(256*1024+1)
-                if not raw.strip():
-                    continue
-                if len(raw)>256*1024: raise ValueError('A transcript exceeds the 256 KiB limit')
-                total+=len(raw)
-                if total>5*1024*1024: raise ValueError('Export exceeds the 5 MiB transcript limit')
-                entries.append({'id':journal_id,'title':source.get('title') or 'Untitled','date':source['createdAt'],'text':raw.decode('utf-8')})
-            if not entries:
-                raise ValueError('No completed journal transcripts are available')
-            entries=quick_chronological(entries)
-            data=HTML(string=render_quick_html(snap,entries),url_fetcher=lambda url: (_ for _ in ()).throw(ValueError('External resources are disabled'))).write_pdf()
-            if table.get_item(Key={'uploadId':f'account#{owner}'},ConsistentRead=True).get('Item'): return {'ignored':True}
-            object_key=f'exports/{owner}/quick/{rid}.pdf'
-            s3.put_object(Bucket=BUCKET,Key=object_key,Body=data,ContentType='application/pdf',ServerSideEncryption='AES256',CacheControl='private, no-store')
-            table.update_item(Key=key,UpdateExpression='SET #s=:complete,objectKey=:key,completedAt=:now REMOVE leaseExpiresAt,#e',ConditionExpression='userId=:owner AND #s=:rendering',ExpressionAttributeNames={'#s':'status','#e':'error'},ExpressionAttributeValues={':owner':f'memory-book#{owner}',':rendering':'rendering',':complete':'complete',':key':object_key,':now':datetime.now(timezone.utc).isoformat()})
-            return {'status':'complete'}
-        except Exception as exc:
-            table.update_item(Key=key,UpdateExpression='SET #s=:failed,#e=:error REMOVE leaseExpiresAt',ConditionExpression='userId=:owner',ExpressionAttributeNames={'#s':'status','#e':'error'},ExpressionAttributeValues={':owner':f'memory-book#{owner}',':failed':'failed',':error':type(exc).__name__})
-            raise
     owner, book_id, revision = event['owner'], event['book_id'], int(event['revision'])
     job_id = f'memory-export#{owner}#{book_id}#{revision}'
     job_key = {'uploadId': job_id}

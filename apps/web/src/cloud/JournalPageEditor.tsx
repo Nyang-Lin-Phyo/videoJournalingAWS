@@ -1,3 +1,4 @@
+import templateCatalog from "../../../../infra/lambda/memory-book-templates.json";
 import "./journal-editor-v2.css";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -396,7 +397,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   async function save() {
     setBusy(true); setError(""); setNotice("");
     try {
-      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: pageSnapshot.blocks, highlightPage: pageSnapshot.highlightPage });
+      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: pageSnapshot.blocks, highlightPage: pageSnapshot.highlightPage, templateId: pageSnapshot.templateId });
       savedPage.current = structuredClone(saved);
       setPage(saved); setNotice("Page saved.");
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to save this page."); }
@@ -453,10 +454,18 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
     setNotice("Page reset to its last saved state."); setError("");
   }
 
+  const dailyStyle = templateCatalog.templates.find(template => template.id === (page.templateId ?? "notebook-v1"))?.dailyPrint;
+  const templateStyle = {
+    "--daily-accent": dailyStyle?.accent,
+    "--daily-note-background": dailyStyle?.noteBackground,
+    "--daily-note-border": dailyStyle?.noteBorder,
+    "--daily-photo-border": dailyStyle?.photoBorder,
+  } as React.CSSProperties;
+
   return <section className="journal-page-editor">
     <div className="journal-editor-top"><button type="button" className="button button-secondary" onClick={onBack}>← Journal history</button><span>DAY {page.revision ? `REVISION ${page.revision}` : "DRAFT"}</span><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={() => setReloadKey(value => value + 1)}>Refresh recordings</button></div>
     <div className="journal-editor-heading"><p className="eyebrow">YOUR DAILY PAGE</p><h1>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long", timeZone: timezone })}</h1><p>{page.sources?.length ?? 0} recording{page.sources?.length === 1 ? "" : "s"} combined · Original transcript wording is locked, but you can arrange its box.</p>{!!page.sources?.length && <ul className="journal-day-sources">{page.sources.map(source => <li key={source.id}>{source.title} <time>{new Date(source.date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: timezone })}</time></li>)}</ul>}</div>
-    <div className="journal-editor-actions"><label><input type="checkbox" checked={page.highlightPage} disabled={busy} onChange={e => setPage({ ...page, highlightPage: e.target.checked })}/> Highlight this page</label><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
+    <div className="journal-editor-actions"><label>Page template <select value={page.templateId ?? "notebook-v1"} disabled={busy} onChange={e => setPage({ ...page, templateId: e.target.value })}>{templateCatalog.templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label><label><input type="checkbox" checked={page.highlightPage} disabled={busy} onChange={e => setPage({ ...page, highlightPage: e.target.checked })}/> Highlight this page</label><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
     <p className="journal-canvas-hint">Click a text box to edit its words. Drag the surrounding frame area to move it. Use the corner handles to resize and the round handle to rotate. Original recordings stay locked.</p>
     {error && <p className="journal-editor-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {layerOverlay && typeof document !== "undefined" && createPortal(
@@ -469,7 +478,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
         <span className="journal-layer-floating-name">{layerOverlay.name}</span>
       </div>, document.body)}
     <div className="journal-editor-workspace">
-      <article className={`journal-a4-preview journal-design-canvas ${page.highlightPage ? "is-page-highlight" : ""}`} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
+      <article className={`journal-a4-preview journal-design-canvas template-${dailyStyle?.treatment ?? "notebook"} ${page.highlightPage ? "is-page-highlight" : ""}`} style={templateStyle} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
         <header><strong>{page.title}</strong><time>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long" })}</time></header>
         <fieldset disabled={busy} className="journal-canvas-fieldset">
           <div className="journal-page-blocks journal-editor-canvas-area" ref={canvasRef}>

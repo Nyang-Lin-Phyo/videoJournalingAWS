@@ -1,10 +1,10 @@
 ﻿# Memory Books
 
-Memory Books lets an authenticated owner collect completed journals, edit and approve book text, add exact transcript quotations and private photos, and request a designed PDF. Book metadata and immutable narrative revisions live in the existing DynamoDB journal table under a separate `memory-book#<owner>` GSI namespace. Source journals and transcripts remain in the existing private storage. Photos are uploaded through short-lived presigned POSTs, checked and normalized to JPEG by the renderer, then served with short-lived private URLs. PDF rendering runs asynchronously in a Lambda container; export links are owner-checked and expire.
+Memory Books is the journal PDF export screen. Choose a start and end date and download a collection of saved daily pages. Each day uses the template selected in its editor. Preview and download links open the same privately stored PDF. Saved PDFs, including earlier book exports, are available from the collection history.
 
-The editor supports date ranges and time zones, month chapters, chapter and memory ordering, favorites and meaningful flags, suggested exact transcript quotes with per-quote placement, personal annotations, page navigation, captions and focal points, cover photos, optional “Year in My Own Words,” and generated monthly/year reflections. The Year section displays selected original quotes with their local dates; the optional personal note is a separate annotation. Rewrites and reflections remain editable and require explicit approval before inclusion/export. Each book references immutable narrative revisions, so its edits do not overwrite narrative text used by another book. Selected quotations are revalidated against the owner's saved transcript on the server.
+Daily page and book revisions use the existing DynamoDB journal table under the `memory-book#<owner>` namespace. Photos are normalized to JPEG by the renderer and served with short-lived private URLs. PDF rendering runs asynchronously in Lambda.
 
-### Page-first journal collections
+### Daily journal collections
 
 The page-first editor accepts completed video journals. A journal is page-ready whenever its owned transcript has been persisted, including while later analysis is still running or after analysis has failed.
 
@@ -72,7 +72,6 @@ tmp/weasyprint-v70/onedir/weasyprint/weasyprint.exe tmp/memory-book-fixture.html
 
 ## Operational notes
 
-Journal History also provides a Quick PDF export. It accepts an inclusive date range (up to one year), IANA time zone, and one of the five shared page presets. The `POST /journal-exports` and `GET /journal-exports/{job_id}` routes use the existing JWT results API and async renderer. Quick job snapshots contain eligible journal IDs, titles, timestamps, validated transcript keys, and export settings; transcript text is read only by the worker. Runtime limits are 500 journals, 256 KiB per transcript, 5 MiB aggregate transcript input, and the existing 900-second/2 GiB renderer ceiling. The same request key safely reuses an active or failed job; the POST requeues failed jobs. Account deletion scans the shared `memory-book#<owner>` namespace and removes `exports/<owner>/` as before.
 
 - Exports and photo processing are asynchronous. Poll the corresponding status route; failed or expired work can be retried.
 - Exported PDFs and normalized photos are private S3 objects. The API returns short-lived signed URLs only after checking the authenticated owner.

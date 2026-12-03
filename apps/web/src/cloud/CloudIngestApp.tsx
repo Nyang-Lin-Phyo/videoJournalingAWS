@@ -3,7 +3,7 @@ import "./cloud.css";
 import { Icon } from "../components/Icon";
 import { CloudIngestPage } from "./CloudIngestPage";
 import { CloudHistoryPage } from "./CloudHistoryPage";
-import { MemoryBooksPage } from "./MemoryBooksPage";
+import { JournalPageBooks } from "./JournalPageBooks";
 import { useCloudEnvironment } from "./CloudEnvironment";
 import { InterestsPage } from "./InterestsPage";
 import { OnboardingFlow } from "./OnboardingFlow";
@@ -359,7 +359,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
             />
           </div>
           <div style={{ display: view === "history" ? "block" : "none" }}>
-            <CloudHistoryPage active={view === "history"} refreshKey={refreshKey} streak={streak} onOpenBooks={()=>setView("books")} onEditPage={createdAt => { setPageDayKey(localDayKey(createdAt, timezone)); setView("page"); }} onDeleted={() => { setUploadRevision(n => n + 1); setRefreshKey(n => n + 1); }} />
+            <CloudHistoryPage active={view === "history"} refreshKey={refreshKey} streak={streak} onEditPage={createdAt => { setPageDayKey(localDayKey(createdAt, timezone)); setView("page"); }} onDeleted={() => { setUploadRevision(n => n + 1); setRefreshKey(n => n + 1); }} />
           </div>
           {view === "page" && <JournalPageEditor key={pageDayKey} dayKey={pageDayKey} timezone={timezone} onBack={() => setView("history")} />}
           {view === "interests" && (
@@ -373,7 +373,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
               onSave={saveProfile}
             />
           )}
-          {view === "books" && <MemoryBooksPage />}
+          {view === "books" && <JournalPageBooks />}
         </main>
         {/* Sits on the footer's top border; sticks to the window bottom until it scrolls into view. */}
         {!onboardingOpen && <JournalBuddy context={view === "upload" || view === "history" ? view : undefined} />}

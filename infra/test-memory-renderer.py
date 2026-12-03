@@ -111,14 +111,16 @@ class ExportSnapshotTests(unittest.TestCase):
                 'pageColor': '#f7f3ea', 'marginMm': 18}
         long_text = '\n'.join(f'Paragraph {number}: the words continue naturally.' for number in range(120))
         pages = [
-            {'journalId':'late','title':'Reordered later entry','date':'2026-04-03T12:00:00Z','highlightPage':True,
+            {'journalId':'late','templateId':'field-journal-v1','title':'Reordered later entry','date':'2026-04-03T12:00:00Z','highlightPage':True,
              'blocks':[{'id':'note','kind':'text','width':'half','style':'note','text':'A small selected line. '+long_text,'highlight':'selected line'},
                        {'id':'image','kind':'image','width':'wide','photoId':'photo-id','caption':'The blue evening','highlight':True}]},
-            {'journalId':'early','title':'Second printed entry','date':'2026-01-02T12:00:00Z','highlightPage':False,
+            {'journalId':'early','templateId':'photo-album-v1','title':'Second printed entry','date':'2026-01-02T12:00:00Z','highlightPage':False,
              'blocks':[{'id':'body','kind':'text','width':'full','text':'Keep every word.'}]},
         ]
         rendered = worker.render_journal_pages_html(book, pages, {'photo-id':'data:image/jpeg;base64,ZmFrZQ=='})
         self.assertLess(rendered.index('Reordered later entry'), rendered.index('Second printed entry'))
+        self.assertIn('first-page page-highlight treatment-field-journal', rendered)
+        self.assertIn('journal-day-page treatment-photo-album', rendered)
         self.assertIn('width-half', rendered)
         self.assertIn('width-wide', rendered)
         self.assertIn('width-full', rendered)
