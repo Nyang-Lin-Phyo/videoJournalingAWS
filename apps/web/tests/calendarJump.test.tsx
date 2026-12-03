@@ -1,9 +1,15 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import CloudPreviewApp from "../src/cloud/CloudPreviewApp";
 
 describe("calendar to timeline navigation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("scrolls to the selected journal day and does not jump back to the header", async () => {
+    vi.setSystemTime(new Date(2026, 9, 26, 12));
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains("tl-node") && this.closest('[data-timeline-day="2026-10-25"]')) {

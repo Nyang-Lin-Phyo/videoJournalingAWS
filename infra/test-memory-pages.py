@@ -93,7 +93,8 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
     api.table.get_item.return_value = {}
     blocks = source_blocks()
     note = {'id': 'private-note-1', 'kind': 'text', 'width': 'half',
-            'text': 'A small added note.', 'highlight': 'small', 'widthPercent': 60, 'style': 'note', 'name': 'Private note', 'layer': 1}
+            'text': 'A small added note.', 'highlight': 'small', 'highlightStart': 2, 'highlightEnd': 7,
+            'widthPercent': 60, 'style': 'note', 'name': 'Private note', 'layer': 1}
     event = {'queryStringParameters': {'timezone': 'UTC'},
              'body': json.dumps({'revision': 0, 'highlightPage': True, 'templateId': 'notebook-v1', 'blocks': blocks + [note]})}
     with patch.object(api, 'journal_day_sources', return_value=ROWS), \
@@ -108,6 +109,7 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
         assert version['revision'] == 1 and version['highlightPage'] is True
         assert version['templateId'] == 'notebook-v1'
         assert version['blocks'][-1]['highlight'] == 'small'
+        assert version['blocks'][-1]['highlightStart'] == 2 and version['blocks'][-1]['highlightEnd'] == 7
         assert version['blocks'][-1]['widthPercent'] == 60
         assert version['blocks'][-1]['name'] == 'Private note' and version['blocks'][-1]['layer'] == 1
         assert all('text' not in block for block in version['blocks'] if block.get('source'))
@@ -118,30 +120,59 @@ def test_daily_page_revision_saves_notes_and_checks_stale_writes():
         assert api.handle_put_daily_page(event, DAY, OWNER)['statusCode'] == 409
 
 
+def test_highlight_offsets_are_utf16_exact_and_reject_surrogate_splits():
+    block = {'id': 'selected-phrase', 'kind': 'text', 'width': 'full',
+             'text': '😀 banana', 'highlight': 'ana', 'highlightStart': 6, 'highlightEnd': 9}
+    validated, error = api.validate_journal_page_blocks([block], OWNER, '')
+    assert error is None and validated[0]['highlightStart'] == 6 and validated[0]['highlightEnd'] == 9
+    invalid = {**block, 'text': '😀', 'highlight': '😀', 'highlightStart': 1, 'highlightEnd': 2}
+    rejected, error = api.validate_journal_page_blocks([invalid], OWNER, '')
+    assert rejected is None and error
+    legacy = {'id': 'old-highlight', 'kind': 'text', 'width': 'full',
+              'text': 'echo echo', 'highlight': 'echo'}
+    old_saved, error = api.validate_journal_page_blocks([legacy], OWNER, '')
+    assert error is None and 'highlightStart' not in old_saved[0]
+
+
 def test_export_pins_the_daily_revision_and_groups_recordings():
+    older = {'uploadId': 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'userId': OWNER,
+             'status': 'completed', 'createdAt': '2026-11-19T12:00:00.000Z',
+             'title': 'An untouched day', 'transcriptKey': f'transcripts/{OWNER}/cccccccc-cccc-cccc-cccc-cccccccccccc.txt'}
+    export_rows = [older, *ROWS]
     book = {'contentMode': 'journal-pages', 'savedDaysOnly': True, 'revision': 7, 'timezone': 'UTC',
-            'dateStart': DAY, 'dateEnd': DAY, 'excludedDays': [],
+            'dateStart': '2026-11-19', 'dateEnd': DAY, 'excludedDays': [],
             'entries': [{'id': row['uploadId'], 'title': 'Old title',
-                         'date': row['createdAt'], 'included': True} for row in ROWS]}
+                         'date': row['createdAt'], 'included': True} for row in export_rows]}
     daily = {'revision': 3, 'templateId': 'notebook-v1', 'sources': [
         {'id': row['uploadId'], 'title': row['title'], 'date': row['createdAt']} for row in ROWS],
         'legacyPageRevisions': {}, 'blocks': source_blocks()}
+    untouched_daily = {'revision': 0, 'templateId': 'notebook-v1',
+                       'sources': [{'id': older['uploadId'], 'title': older['title'], 'date': older['createdAt']}],
+                       'legacyPageRevisions': {older['uploadId']: 0},
+                       'blocks': api.default_journal_page_blocks('An untouched transcript.')}
     with patch.object(api, 'find_journal', side_effect=lambda upload_id, owner:
-                      next((row for row in ROWS if owner == OWNER and row['uploadId'] == upload_id), None)), \
-         patch.object(api, 'daily_page_document', return_value=(daily, None)):
+                      next((row for row in export_rows if owner == OWNER and row['uploadId'] == upload_id), None)), \
+         patch.object(api, 'daily_page_document', side_effect=lambda owner, day, zone:
+                      (untouched_daily if day == '2026-11-19' else daily, None)):
         snapshot, entries, error, status = api.make_journal_page_export_snapshot(OWNER, book)
     assert error is None and status is None
-    assert len(entries) == 1 and entries[0]['id'] == DAY
-    assert [record['title'] for record in entries[0]['records']] == ['Morning memory', 'Evening memory']
-    assert snapshot['pageRefs'] == [{'dayKey': DAY, 'pageRevision': 3,
-                                    'sourceIds': [FIRST_ID, SECOND_ID], 'legacyPageRevisions': {}, 'templateId': 'notebook-v1'}]
+    assert [entry['id'] for entry in entries] == ['2026-11-19', DAY]
+    assert [record['title'] for record in entries[1]['records']] == ['Morning memory', 'Evening memory']
+    assert [ref['pageRevision'] for ref in snapshot['pageRefs']] == [0, 3]
+    assert snapshot['pageRefs'][0]['sourceIds'] == [older['uploadId']]
+    assert snapshot['pageRefs'][0]['legacyPageRevisions'] == {older['uploadId']: 0}
+    assert snapshot['pageRefs'][1]['sourceIds'] == [FIRST_ID, SECOND_ID]
     assert snapshot['entries'] == entries
     draft = {**daily, 'revision': 0, 'legacyPageRevisions': dict.fromkeys([FIRST_ID, SECOND_ID], 0)}
+    saved_day_only = {**book, 'dateStart': DAY, 'dateEnd': DAY,
+                      'entries': book['entries'][1:]}
     with patch.object(api, 'find_journal', side_effect=lambda upload_id, owner:
                       next(row for row in ROWS if row['uploadId'] == upload_id)), \
          patch.object(api, 'daily_page_document', return_value=(draft, None)):
-        _, _, error, status = api.make_journal_page_export_snapshot(OWNER, book)
-    assert status == 400 and error == 'No saved journal pages in this date range.'
+        draft_snapshot, draft_entries, error, status = api.make_journal_page_export_snapshot(OWNER, saved_day_only)
+    assert error is None and status is None
+    assert len(draft_entries) == 1 and draft_entries[0]['id'] == DAY
+    assert draft_snapshot['pageRefs'][0]['pageRevision'] == 0
 
 
 

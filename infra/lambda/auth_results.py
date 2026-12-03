@@ -265,6 +265,17 @@ def handle_get_journal_page(upload_id, owner):
     return respond(200, page)
 
 
+def utf16_text_slice(text, start, end):
+    """Slice by JavaScript UTF-16 code-unit offsets, rejecting surrogate splits."""
+    try:
+        encoded = text.encode('utf-16-le')
+        if start < 0 or end <= start or end * 2 > len(encoded):
+            return None
+        return encoded[start * 2:end * 2].decode('utf-16-le')
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return None
+
+
 def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=None):
     if not isinstance(blocks, list) or not 1 <= len(blocks) <= 500:
         return None, 'A journal page needs 1 to 500 blocks.'
@@ -285,11 +296,12 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
                 (layer is not None and (isinstance(layer, bool) or not isinstance(layer, int) or not 1 <= layer <= 500)):
             return None, 'Block names must be short plain text and layer numbers must be 1 to 500.'
         if kind == 'text':
-            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'text', 'style', 'highlight', 'source', 'sourceJournalId', 'x', 'y', 'rotation', 'fontSize', 'name', 'layer'}:
+            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'text', 'style', 'highlight', 'highlightStart', 'highlightEnd', 'source', 'sourceJournalId', 'x', 'y', 'rotation', 'fontSize', 'name', 'layer'}:
                 return None, 'Invalid text block fields.'
             text = block.get('text')
             style = block.get('style', 'paragraph')
             highlight = block.get('highlight')
+            highlight_start, highlight_end = block.get('highlightStart'), block.get('highlightEnd')
             source = block.get('source', False)
             source_journal_id = block.get('sourceJournalId')
             x, y, rotation, font_size = block.get('x', 0), block.get('y', 0), block.get('rotation', 0), block.get('fontSize', 16)
@@ -302,7 +314,11 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
                     not -180 <= x <= 180 or not -300 <= y <= 300 or not -30 <= rotation <= 30 or not 10 <= font_size <= 32 or
                     (width_percent is not None and (isinstance(width_percent, bool) or not isinstance(width_percent, int) or not 20 <= width_percent <= 100)) or
                     (height_mm is not None and (isinstance(height_mm, bool) or not isinstance(height_mm, int) or not 15 <= height_mm <= 260)) or
-                    (highlight is not None and (not isinstance(highlight, str) or not highlight or len(highlight) > 2000 or highlight not in text))):
+                    (highlight is not None and (not isinstance(highlight, str) or not highlight or len(highlight) > 2000 or highlight not in text)) or
+                    ((highlight_start is None) != (highlight_end is None)) or
+                    (highlight_start is not None and (isinstance(highlight_start, bool) or not isinstance(highlight_start, int) or
+                     isinstance(highlight_end, bool) or not isinstance(highlight_end, int) or highlight_start < 0 or highlight_end <= highlight_start or
+                     utf16_text_slice(text, highlight_start, highlight_end) != highlight))):
                 return None, 'Text blocks must contain text; highlights must be an exact part of that text.'
             if block_id in expected_sources:
                 if expected_sources.get(block_id) != text or block_id in source_ids:
@@ -329,6 +345,9 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
             if height_mm is not None: result['heightMm'] = height_mm
             if highlight is not None:
                 result['highlight'] = highlight
+                if highlight_start is not None:
+                    result['highlightStart'] = highlight_start
+                    result['highlightEnd'] = highlight_end
         elif kind == 'image':
             if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'photoId', 'caption', 'highlight', 'x', 'y', 'rotation', 'name', 'layer'}:
                 return None, 'Invalid image block fields.'
@@ -1652,8 +1671,6 @@ def make_journal_page_export_snapshot(owner, book):
         group = day_groups[local_day]
         daily, daily_error = daily_page_document(owner, local_day, zone)
         if daily is None: return None, None, daily_error or 'A daily page is unavailable.', 409
-        if book.get('savedDaysOnly') and daily['revision'] == 0 and not any(daily['legacyPageRevisions'].values()):
-            continue
         sources_by_id = {source['id']: source for source in daily['sources']}
         if any(upload_id not in sources_by_id for upload_id in group['ids']):
             return None, None, 'A selected daily page changed. Reload the collection before exporting.', 409
@@ -1669,7 +1686,7 @@ def make_journal_page_export_snapshot(owner, book):
     if len(entries) > 500:
         return None, None, 'This export contains more than 500 daily pages. Narrow the date range.', 400
     if not entries:
-        return None, None, 'No saved journal pages in this date range.' if book.get('savedDaysOnly') else 'Add an included journal page before exporting.', 400
+        return None, None, 'No journal pages are available in this date range.' if book.get('savedDaysOnly') else 'Add an included journal page before exporting.', 400
     snapshot = {**book, 'entries': entries, 'pageRefs': page_refs}
     return snapshot, entries, None, None
 

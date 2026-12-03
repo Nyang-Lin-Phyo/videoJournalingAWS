@@ -91,6 +91,18 @@ class PhotoNormalizationTests(unittest.TestCase):
         self.bucket.put_object.assert_not_called()
 
 
+class HighlightRenderingTests(unittest.TestCase):
+    def test_utf16_offsets_mark_the_exact_overlapping_occurrence(self):
+        rendered = worker.highlighted_text_html('😀 banana', 'ana', 6, 9)
+        self.assertEqual(rendered, '😀 ban<mark>ana</mark>')
+        stored = worker.highlighted_text_html('😀 banana', 'ana', Decimal('6'), Decimal('9'))
+        self.assertEqual(stored, '😀 ban<mark>ana</mark>')
+
+    def test_legacy_string_highlight_marks_only_the_first_occurrence(self):
+        rendered = worker.highlighted_text_html('same same', 'same')
+        self.assertEqual(rendered, '<mark>same</mark> same')
+
+
 class PrivateURLFetcherTests(unittest.TestCase):
     def test_allows_only_packaged_tile_and_embedded_private_jpeg(self):
         guide = worker.safe_fetcher.fetch(worker.DOT_GUIDE_TILE)
