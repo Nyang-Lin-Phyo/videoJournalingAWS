@@ -187,3 +187,12 @@
 .journal-layer-floating-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 .8rem var(--sans, sans-serif); }
 .journal-layer-floating.is-settling { opacity: .15; transition: transform 190ms cubic-bezier(.2,.82,.24,1), opacity 190ms ease-out; }
 @media (prefers-reduced-motion: reduce) { .journal-layer-floating.is-settling { transition: none; } }
+
+.journal-design-canvas > header { border-color: var(--daily-accent); color: var(--daily-accent); }
+.journal-design-canvas .journal-note-text { background-color: var(--daily-note-background); border-color: var(--daily-note-border); }
+.journal-design-canvas img { border-color: var(--daily-photo-border); }
+.journal-design-canvas.template-field-journal { background-image: radial-gradient(color-mix(in srgb, var(--daily-accent) 14%, transparent) .55px, transparent .55px); background-size: 4mm 4mm; }
+.journal-design-canvas.template-notebook { background-image: repeating-linear-gradient(transparent 0, transparent 8mm, color-mix(in srgb, var(--daily-accent) 10%, transparent) 8.1mm, transparent 8.3mm); }
+.journal-design-canvas.template-photo-album > header { justify-content: center; border-bottom-width: 2px; }
+.journal-design-canvas.template-story-letter > header { border-bottom-style: double; border-bottom-width: 2px; }
+.journal-design-canvas.template-minimal-record > header { border-bottom: 0; border-left: 2mm solid var(--daily-accent); padding-left: 5mm; }

@@ -31,20 +31,6 @@ function headers(token: string, extra?: Record<string, string>): HeadersInit {
   return { Authorization: `Bearer ${token}`, ...extra };
 }
 
-export type QuickExportRequest = { start_date: string; end_date: string; timezone: string; template: string; request_key: string };
-export async function startQuickExport(token: string, value: QuickExportRequest, signal?: AbortSignal): Promise<{job_id:string;status:string}> {
-  const response=await fetch(`${base()}/journal-exports`,{method:'POST',headers:headers(token,{'Content-Type':'application/json'}),body:JSON.stringify(value),cache:'no-store',signal});
-  const data=await response.json() as {job_id?:string;status?:string;error?:string};
-  if(!response.ok) throw new Error(data.error || `Unable to start PDF export (HTTP ${response.status}).`);
-  return data as {job_id:string;status:string};
-}
-export async function fetchQuickExport(token:string,jobId:string,signal?:AbortSignal):Promise<{status:string;download_url?:string}> {
-  const response=await fetch(`${base()}/journal-exports/${encodeURIComponent(jobId)}`,{headers:headers(token),cache:'no-store',signal});
-  const data=await response.json() as {status?:string;download_url?:string;error?:string};
-  if(!response.ok) throw new Error(data.error || `Unable to check PDF export (HTTP ${response.status}).`);
-  return data as {status:string;download_url?:string};
-}
-
 export async function fetchAnalysis(uploadId: string, token: string, signal?: AbortSignal): Promise<AnalysisResult> {
   const response = await fetch(`${base()}/uploads/${encodeURIComponent(uploadId)}/result`, {
     headers: headers(token), cache: "no-store", signal,
@@ -69,7 +55,7 @@ export type JournalSummary = {
 export type JournalPageBlock =
   | { id: string; kind: "text"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; text: string; style?: "paragraph" | "note"; highlight?: string; source?: boolean; sourceJournalId?: string; x?: number; y?: number; rotation?: number; fontSize?: number }
   | { id: string; kind: "image"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; photoId: string; caption?: string; highlight?: boolean; x?: number; y?: number; rotation?: number };
-export type JournalPage = { journalId: string; dayKey?: string; timezone?: string; sources?: { id: string; title: string; date: string }[]; title: string; date: string; revision: number; blocks: JournalPageBlock[]; highlightPage: boolean; originalText?: string };
+export type JournalPage = { journalId: string; dayKey?: string; timezone?: string; sources?: { id: string; title: string; date: string }[]; title: string; date: string; revision: number; blocks: JournalPageBlock[]; highlightPage: boolean; templateId?: string; originalText?: string };
 export async function fetchJournalPage(token: string, journalId: string): Promise<JournalPage> {
   const response = await fetch(`${base()}/journals/${encodeURIComponent(journalId)}/page`, { headers: headers(token), cache: "no-store" });
   const value = await response.json() as JournalPage & { error?: string };
@@ -89,7 +75,7 @@ export async function fetchDailyPage(token: string, dayKey: string, timezone: st
   if (!response.ok) throw new Error(value.error || `Unable to load daily page (HTTP ${response.status}).`);
   return value;
 }
-export async function saveDailyPage(token: string, dayKey: string, timezone: string, value: Pick<JournalPage, "revision" | "blocks" | "highlightPage">): Promise<JournalPage> {
+export async function saveDailyPage(token: string, dayKey: string, timezone: string, value: Pick<JournalPage, "revision" | "blocks" | "highlightPage" | "templateId">): Promise<JournalPage> {
   const query = new URLSearchParams({ timezone });
   const response = await fetch(`${base()}/journal-days/${encodeURIComponent(dayKey)}?${query}`, { method: "PUT", headers: headers(token, { "Content-Type": "application/json" }), body: JSON.stringify(value), cache: "no-store" });
   const result = await response.json() as JournalPage & { error?: string };
@@ -98,22 +84,22 @@ export async function saveDailyPage(token: string, dayKey: string, timezone: str
 }
 export type JournalHistory = { journals: JournalSummary[]; next_token: string | null };
 
-export type MemoryNarrative = { id: string; text: string; original_text: string; candidate?: string; quotes: string[]; favorite: boolean; meaningful: boolean; narrativeRevision: number; metadataRevision: number; sourceAvailable: boolean };
-export type MemoryReflection = { period: "month" | "year"; key: string; text: string; sourceIds: string[]; coverage: { journal_count: number; start_date: string; end_date: string; source_characters: number }; aiGenerated: true; approved: boolean; included: boolean };
-export type MemoryWritingPreferences = { style: string; amount: string; revision: number };
-export async function fetchMemoryPreferences(token: string): Promise<MemoryWritingPreferences> {
-  const response=await fetch(`${base()}/memory-preferences`,{headers:headers(token),cache:"no-store"});
-  if (!response.ok) throw new Error(`Unable to load writing preferences (HTTP ${response.status}).`);
-  return response.json() as Promise<MemoryWritingPreferences>;
-}
-export async function saveMemoryPreferences(token: string, value: MemoryWritingPreferences): Promise<MemoryWritingPreferences> {
-  const response=await fetch(`${base()}/memory-preferences`,{method:"PUT",headers:headers(token,{"Content-Type":"application/json"}),body:JSON.stringify(value),cache:"no-store"});
-  const result=await response.json() as MemoryWritingPreferences & {error?:string};
-  if (!response.ok) throw new Error(result.error || `Unable to save writing preferences (HTTP ${response.status}).`);
-  return result;
-}
-export type MemoryArea = { mode: "blank" | "text" | "image"; text?: string; photoId?: string };
-export type MemoryBookRecord = { id: string; title: string; subtitle: string; contentMode?: "journal-pages" | "legacy"; includeHighlights?: boolean; templateId?: string; theme: string; texture: string; fontSize: number; headingSize?: number; coverBackground?: string; coverFont?: string; bodyFont?: string; textColor?: string; pageColor?: string; marginMm?: number; lineSpacing?: number; headingFont?: string; pageBorder?: boolean; rewriteStyle?: string; rewriteAmount?: string; coverPhotoId?: string; timezone?: string; chapterTitles?: Record<string,string>; chapterOrder?: string[]; dateStart?: string; dateEnd?: string; excludedDays?: string[]; yearSectionEnabled?: boolean; yearSectionText?: string; reflections?: MemoryReflection[]; revision: number; entries: (MemoryNarrative & { title: string; date: string; areas?: Record<string, MemoryArea>; annotation?: string; stickers?: string[]; personalStickerPhotoId?: string; quoteDisplay?: string; quoteModes?: Record<string,string>; photoId?: string; photoIds?: string[]; caption?: string; focal?: { x: number; y: number }; layout?: string; approved: boolean; included: boolean })[] };
+export type MemoryBookRecord = {
+  id: string;
+  title: string;
+  subtitle: string;
+  contentMode?: "journal-pages" | "legacy";
+  savedDaysOnly?: boolean;
+  templateId?: string;
+  theme: string;
+  texture: string;
+  fontSize: number;
+  timezone?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  revision: number;
+  entries: { id: string; title: string; date: string; included: boolean }[];
+};
 export type MemoryPhoto = { photo_id: string; status: string; url?: string };
 export async function fetchMemoryPhotos(token: string): Promise<MemoryPhoto[]> {
   const response = await fetch(`${base()}/memory-photos`, { headers: headers(token), cache: "no-store" });
@@ -152,48 +138,23 @@ export async function uploadMemoryPhoto(token: string, file: File | Blob): Promi
   }
   throw new Error("Photo processing is still underway. Reload your photo library in a moment.");
 }
-export async function fetchMemoryNarratives(token: string, refs: {id:string;narrativeRevision?:number}[]): Promise<Map<string,MemoryNarrative>> {
-  const narratives=new Map<string,MemoryNarrative>();
-  for (let i=0;i<refs.length;i+=50) {
-    const batch=refs.slice(i,i+50);
-    const query=new URLSearchParams({ids:batch.map(ref=>ref.id).join(",")});
-    const revisions=batch.filter(ref=>(ref.narrativeRevision??0)>0).map(ref=>`${ref.id}:${ref.narrativeRevision}`).join(",");
-    if (revisions) query.set("revisions",revisions);
-    const response=await fetch(`${base()}/memory-narratives?${query}`,{headers:headers(token),cache:"no-store"});
-    if (!response.ok) throw new Error(`Unable to load saved memories (HTTP ${response.status}).`);
-    const payload=await response.json() as {narratives?:MemoryNarrative[]};
-    payload.narratives?.forEach(narrative=>narratives.set(narrative.id,narrative));
-  }
-  return narratives;
-}
 export async function fetchMemoryBooks(token: string): Promise<MemoryBookRecord[]> {
   const response = await fetch(`${base()}/memory-books`, { headers: headers(token), cache: "no-store" });
   if (!response.ok) throw new Error(`Unable to load memory books (HTTP ${response.status}).`);
   const result = await response.json() as { books?: MemoryBookRecord[] };
   if (!Array.isArray(result.books)) throw new Error("Invalid memory book response.");
-  return Promise.all(result.books.map(async book=>{
-    if (book.contentMode === "journal-pages") return book;
-    const narratives=await fetchMemoryNarratives(token,book.entries);
-    return {...book,entries:book.entries.map(entry=>({...entry,...(narratives.get(entry.id) ?? {text:"",original_text:"",quotes:[],favorite:false,meaningful:false,narrativeRevision:0,metadataRevision:0,sourceAvailable:false})}))};
-  }));
-}
+  return result.books;}
 export async function saveMemoryBook(token: string, book: MemoryBookRecord): Promise<MemoryBookRecord> {
-  const entries = book.contentMode === "journal-pages"
-    ? book.entries.map(({ id, title, date, included }) => ({ id, title, date, included }))
-    : book.entries.map(({ original_text: _original, ...entry }) => entry);
   const response = await fetch(`${base()}/memory-books/${encodeURIComponent(book.id)}`, {
     method: "PUT", headers: headers(token, { "Content-Type": "application/json" }),
-    body: JSON.stringify({ ...book, entries }), cache: "no-store",
+    body: JSON.stringify(book), cache: "no-store",
   });
   if (!response.ok) {
     let message = `Unable to save memory book (HTTP ${response.status}).`;
     try { const value = await response.json() as { error?: string }; message = value.error || message; } catch { /* retain status */ }
     throw new Error(message);
   }
-  const saved=await response.json() as MemoryBookRecord;
-  if (saved.contentMode === "journal-pages") return saved;
-  const narratives=await fetchMemoryNarratives(token,saved.entries);
-  return {...saved,entries:saved.entries.map(entry=>({...entry,...(narratives.get(entry.id) ?? {text:"",original_text:"",quotes:[],favorite:false,meaningful:false,narrativeRevision:0,sourceAvailable:false})}))};
+  return await response.json() as MemoryBookRecord;
 }
 export async function deleteMemoryBook(token: string, bookId: string): Promise<void> {
   const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}`, {
@@ -218,33 +179,21 @@ export async function fetchMemoryExportHistory(token: string, bookId: string): P
   if (!response.ok || !Array.isArray(value.exports)) throw new Error(value.error || "Unable to load saved PDF history.");
   return value.exports;
 }
-export async function fetchMemoryExport(token: string, bookId: string, revision: number): Promise<{ status: string; download_url?: string }> {
-  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/exports/${revision}`, { headers: headers(token), cache: "no-store" });
-  const value = await response.json() as { error?: string; status?: string; download_url?: string };
-  if (!response.ok) throw new Error(value.error || `Unable to check PDF export (HTTP ${response.status}).`);
-  return value as { status: string; download_url?: string };
-}
-export async function retryMemoryExport(token: string, bookId: string, revision: number): Promise<{ book_id: string; revision: number; status: string }> {
-  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/exports/${revision}/retry`, { method: "POST", headers: headers(token), cache: "no-store" });
-  const value = await response.json() as { error?: string; book_id?: string; revision?: number; status?: string };
-  if (!response.ok) throw new Error(value.error || `Unable to retry PDF export (HTTP ${response.status}).`);
-  return value as { book_id: string; revision: number; status: string };
-}
-export async function rewriteMemory(token: string, bookId: string, uploadId: string, style: string, amount: string): Promise<{ candidate: string }> {
-  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/memories/${encodeURIComponent(uploadId)}/rewrite`, {
-    method: "POST", headers: headers(token, { "Content-Type": "application/json" }), body: JSON.stringify({ style, amount }), cache: "no-store",
+export async function deleteMemoryExport(token: string, bookId: string, revision: number): Promise<void> {
+  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/exports/${revision}`, {
+    method: "DELETE", headers: headers(token), cache: "no-store",
   });
-  const value = await response.json() as { candidate?: string; error?: string };
-  if (!response.ok || typeof value.candidate !== "string") throw new Error(value.error || `Unable to rewrite memory (HTTP ${response.status}).`);
-  return { candidate: value.candidate };
+  if (!response.ok) {
+    const value = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(value?.error || `Unable to delete this PDF (HTTP ${response.status}).`);
+  }
 }
-export async function generateMemoryReflection(token: string, bookId: string, period: "month" | "year", key: string, sourceIds: string[] = [], timezone = "UTC", dateStart = "", dateEnd = ""): Promise<MemoryReflection> {
-  const response=await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/reflections`,{method:"POST",headers:headers(token,{"Content-Type":"application/json"}),body:JSON.stringify({period,key,source_ids:sourceIds,timezone,date_start:dateStart,date_end:dateEnd}),cache:"no-store"});
-  const value=await response.json() as {error?:string;text?:string;ai_generated?:boolean;source_ids?:string[];coverage?:MemoryReflection["coverage"]};
-  if (!response.ok || !value.text || !value.source_ids || !value.coverage) throw new Error(value.error || `Unable to generate reflection (HTTP ${response.status}).`);
-  return {period,key,text:value.text,sourceIds:value.source_ids,coverage:value.coverage,aiGenerated:true,approved:false,included:true};
+export async function fetchMemoryExport(token: string, bookId: string, revision: number): Promise<{ status: string; download_url?: string; preview_url?: string }> {
+  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}/exports/${revision}`, { headers: headers(token), cache: "no-store" });
+  const value = await response.json() as { error?: string; status?: string; download_url?: string; preview_url?: string };
+  if (!response.ok) throw new Error(value.error || `Unable to check PDF export (HTTP ${response.status}).`);
+  return value as { status: string; download_url?: string; preview_url?: string };
 }
-
 export type StreakSummary = {
   current_streak: number;
   longest_streak: number;

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CloudEnvironmentContext, type CloudEnvironment } from "./CloudEnvironment";
 import { CloudIngestApp } from "./CloudIngestApp";
 import { fixtureJournals } from "../mocks/fixtures";
-import type { Analysis, AnalysisResult, MemoryReflection, MemoryWritingPreferences, StreakSummary, UserProfile } from "./analysisApi";
+import type { Analysis, AnalysisResult, StreakSummary, UserProfile } from "./analysisApi";
 import { COMFORT_FOOD_OPTIONS, INTEREST_OPTIONS, MOOD_BOOSTER_OPTIONS } from "./profileCatalog";
 
 const EMPTY_PROFILE: UserProfile = {
@@ -76,7 +76,6 @@ function createPreview(onboarded: boolean): { environment: CloudEnvironment; dis
   const journalPages = new Map<string, import("./analysisApi").JournalPage>();
   const dailyPages = new Map<string, import("./analysisApi").JournalPage>();
   const previewPhotos: import("./analysisApi").MemoryPhoto[] = [];
-  let memoryPreferences: MemoryWritingPreferences = { style: "reflective", amount: "light", revision: 0 };
   const awardedDays = new Set<string>();
   let streak: StreakSummary = {
     current_streak: 0,
@@ -218,20 +217,7 @@ function createPreview(onboarded: boolean): { environment: CloudEnvironment; dis
           const current = journalPages.get(id); if (!current || current.revision !== value.revision) throw new Error("This page changed elsewhere. Reload it before saving.");
           const saved = { ...current, ...structuredClone(value), revision: current.revision + 1 }; journalPages.set(id, saved); return structuredClone(saved);
         },
-        async startQuickExport(_token, value) { return { job_id: value.request_key, status: "queued" }; },
-        async fetchQuickExport(_token, jobId) { return { status: "complete", download_url: `data:application/pdf,DEMO%20journal%20PDF%20${jobId}` }; },
         async fetchMemoryBooks() { return [...memoryBooks.values()].map(book => structuredClone(book)); },
-        async fetchMemoryPreferences() { return { ...memoryPreferences }; },
-        async saveMemoryPreferences(_token, value) { memoryPreferences = { style:value.style, amount:value.amount, revision:memoryPreferences.revision+1 }; return { ...memoryPreferences }; },
-        async fetchMemoryNarratives(_token, refs) {
-          return new Map(refs.map(ref => {
-            const entry = [...memoryBooks.values()].flatMap(book => book.entries).find(item => item.id === ref.id);
-            const original = entries.get(ref.id)?.transcript ?? entry?.text ?? "";
-            return [ref.id, { id: ref.id, text: entry?.text ?? original, original_text: original, candidate: entry?.candidate,
-              quotes: entry?.quotes ?? [], favorite: entry?.favorite ?? false, meaningful: entry?.meaningful ?? false,
-              narrativeRevision: entry?.narrativeRevision ?? 0, metadataRevision: entry?.metadataRevision ?? 0, sourceAvailable: Boolean(original) }];
-          }));
-        },
         async saveMemoryBook(_token, book) {
           const previous = memoryBooks.get(book.id);
           if ((previous?.revision ?? 0) !== book.revision) throw new Error("This book changed elsewhere. Reload before saving.");
@@ -242,18 +228,7 @@ function createPreview(onboarded: boolean): { environment: CloudEnvironment; dis
         async startMemoryExport(_token, bookId) { return { book_id: bookId, revision: memoryBooks.get(bookId)?.revision ?? 0, status: "preview" }; },
         async fetchMemoryExport() { return { status: "preview" }; },
         async fetchMemoryExportHistory() { return []; },
-        async retryMemoryExport(_token, bookId, revision) { return { book_id: bookId, revision, status: "preview" }; },
-        async rewriteMemory(_token, _bookId, uploadId, style, amount) {
-          const source = entries.get(uploadId)?.transcript ?? "";
-          return { candidate: amount === "original" ? source : `[DEMO ${style} rewrite] ${source}` };
-        },
-        async generateMemoryReflection(_token, bookId, period, key): Promise<MemoryReflection> {
-          const book = memoryBooks.get(bookId);
-          const source = (book?.entries ?? []).filter(entry => entry.included && (period === "year" ? entry.date.slice(0,4) === key : entry.date.slice(0,7) === key));
-          if (!source.length) throw new Error("No fictional memories in this period.");
-          return { period, key, text: `[DEMO AI reflection] Across ${source.length} memories, the moments gather into a story only you can finish in your own words.`,
-            sourceIds: source.map(entry => entry.id), coverage: { journal_count: source.length, start_date: source[0]!.date.slice(0,10), end_date: source[source.length-1]!.date.slice(0,10), source_characters: source.reduce((sum,entry)=>sum+entry.text.length,0) }, aiGenerated: true, approved: false, included: true };
-        },
+        async deleteMemoryExport() { throw new Error("Saved PDFs are available in the connected app."); },
         async fetchMemoryPhotos() { return structuredClone(previewPhotos); },
         async uploadMemoryPhoto(_token, blob) {
           if (!blob.type.startsWith("image/")) throw new Error("Select a photo to preview.");
@@ -321,7 +296,6 @@ function createPreview(onboarded: boolean): { environment: CloudEnvironment; dis
         async deleteAccount() {
           entries.clear();
           memoryBooks.clear();
-          memoryPreferences = { style: "reflective", amount: "light", revision: 0 };
           videoUrls.forEach(url => URL.revokeObjectURL(url));
           videoUrls.clear();
           awardedDays.clear();
