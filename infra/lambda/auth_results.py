@@ -402,7 +402,7 @@ def handle_put_journal_page(event, upload_id, owner):
     version_key = journal_page_version_key(owner, upload_id, next_revision)
     version = {'uploadId': version_key, 'userId': f'memory-book#{owner}', 'createdAt': now,
                'userCreatedAt': now, 'recordType': 'journal-page-version', 'journalId': upload_id,
-               'revision': next_revision, 'blocks': blocks, 'highlightPage': body['highlightPage'], 'templateId': template_id}
+               'revision': next_revision, 'blocks': blocks, 'highlightPage': body['highlightPage'], 'templateId': 'notebook-v1'}
     pointer = {'uploadId': pointer_key, 'userId': f'memory-book#{owner}',
                'createdAt': current.get('createdAt', now), 'userCreatedAt': current.get('userCreatedAt', now),
                'recordType': 'journal-page-latest', 'journalId': upload_id, 'revision': next_revision,
