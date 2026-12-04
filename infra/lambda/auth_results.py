@@ -13,6 +13,7 @@ import time
 import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import quote
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -296,7 +297,7 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
                 (layer is not None and (isinstance(layer, bool) or not isinstance(layer, int) or not 1 <= layer <= 500)):
             return None, 'Block names must be short plain text and layer numbers must be 1 to 500.'
         if kind == 'text':
-            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'text', 'style', 'highlight', 'highlightStart', 'highlightEnd', 'source', 'sourceJournalId', 'x', 'y', 'rotation', 'fontSize', 'name', 'layer'}:
+            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'topMm', 'text', 'style', 'highlight', 'highlightStart', 'highlightEnd', 'source', 'sourceJournalId', 'x', 'y', 'rotation', 'fontSize', 'name', 'layer'}:
                 return None, 'Invalid text block fields.'
             text = block.get('text')
             style = block.get('style', 'paragraph')
@@ -307,6 +308,7 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
             x, y, rotation, font_size = block.get('x', 0), block.get('y', 0), block.get('rotation', 0), block.get('fontSize', 16)
             width_percent = block.get('widthPercent')
             height_mm = block.get('heightMm')
+            top_mm = block.get('topMm')
             if (not isinstance(text, str) or not text or len(text) > 256000 or
                     style not in ('paragraph', 'note') or
                     not isinstance(source, bool) or
@@ -314,6 +316,7 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
                     not -180 <= x <= 180 or not -300 <= y <= 300 or not -30 <= rotation <= 30 or not 10 <= font_size <= 32 or
                     (width_percent is not None and (isinstance(width_percent, bool) or not isinstance(width_percent, int) or not 20 <= width_percent <= 100)) or
                     (height_mm is not None and (isinstance(height_mm, bool) or not isinstance(height_mm, int) or not 15 <= height_mm <= 260)) or
+                    (top_mm is not None and (isinstance(top_mm, bool) or not isinstance(top_mm, int) or not 0 <= top_mm <= 250)) or
                     (highlight is not None and (not isinstance(highlight, str) or not highlight or len(highlight) > 2000 or highlight not in text)) or
                     ((highlight_start is None) != (highlight_end is None)) or
                     (highlight_start is not None and (isinstance(highlight_start, bool) or not isinstance(highlight_start, int) or
@@ -343,13 +346,14 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
             if font_size != 16: result['fontSize'] = font_size
             if width_percent is not None: result['widthPercent'] = width_percent
             if height_mm is not None: result['heightMm'] = height_mm
+            if top_mm is not None: result['topMm'] = top_mm
             if highlight is not None:
                 result['highlight'] = highlight
                 if highlight_start is not None:
                     result['highlightStart'] = highlight_start
                     result['highlightEnd'] = highlight_end
         elif kind == 'image':
-            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'photoId', 'caption', 'highlight', 'x', 'y', 'rotation', 'name', 'layer'}:
+            if set(block) - {'id', 'kind', 'width', 'widthPercent', 'heightMm', 'topMm', 'photoId', 'caption', 'highlight', 'x', 'y', 'rotation', 'name', 'layer'}:
                 return None, 'Invalid image block fields.'
             photo_id = block.get('photoId')
             caption = block.get('caption', '')
@@ -357,6 +361,7 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
             x, y, rotation = block.get('x', 0), block.get('y', 0), block.get('rotation', 0)
             width_percent = block.get('widthPercent')
             height_mm = block.get('heightMm')
+            top_mm = block.get('topMm')
             if (not isinstance(photo_id, str) or not UUID_RE.fullmatch(photo_id) or
                     not valid_memory_photo(owner, photo_id) or not isinstance(caption, str) or len(caption) > 500 or
                     not isinstance(highlight, bool) or
@@ -364,6 +369,8 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
                     not -180 <= x <= 180 or not -300 <= y <= 300 or not -30 <= rotation <= 30 or
                     (width_percent is not None and (isinstance(width_percent, bool) or not isinstance(width_percent, int) or not 20 <= width_percent <= 100))):
                 return None, 'Image blocks need a private photo owned by this account.'
+            if top_mm is not None and (isinstance(top_mm, bool) or not isinstance(top_mm, int) or not 0 <= top_mm <= 250):
+                return None, 'Image top position must be between 0 and 250 mm.'
             if height_mm is not None and (isinstance(height_mm, bool) or not isinstance(height_mm, int) or not 15 <= height_mm <= 260):
                 return None, 'Image block height must be between 15 and 260 mm.'
             total += len(caption.encode('utf-8')) + 64
@@ -374,6 +381,7 @@ def validate_journal_page_blocks(blocks, owner, original_text, daily_sources=Non
             if rotation: result['rotation'] = rotation
             if width_percent is not None: result['widthPercent'] = width_percent
             if height_mm is not None: result['heightMm'] = height_mm
+            if top_mm is not None: result['topMm'] = top_mm
         else:
             return None, 'Page blocks must be text or image blocks.'
         if name: result['name'] = name
@@ -1190,6 +1198,53 @@ def handle_delete_memory_book(event, owner):
     return respond(200, {'deleted': True, 'book_id': book_id})
 
 
+def handle_rename_memory_book(event, owner):
+    """Rename an existing collection only; never change its pages or export revision."""
+    book_id = (event.get('pathParameters') or {}).get('book_id', '')
+    if not UUID_RE.fullmatch(book_id):
+        return respond(400, {'error': 'Invalid collection ID'})
+    raw = event.get('body') or '{}'
+    if len(raw.encode('utf-8')) > 1024:
+        return respond(413, {'error': 'Collection name is too long'})
+    try:
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return respond(400, {'error': 'Invalid JSON'})
+    if not isinstance(body, dict) or set(body) != {'title'}:
+        return respond(400, {'error': 'Only the collection name can be changed'})
+    title = body.get('title')
+    if (not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or
+            any(ord(char) < 32 or ord(char) == 127 for char in title)):
+        return respond(400, {'error': 'Collection name must be 1–120 characters without control characters'})
+    now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    try:
+        result = table.update_item(
+            Key={'uploadId': memory_book_key(owner, book_id)},
+            UpdateExpression='SET #book.#title = :title, #book.#updated = :now',
+            ConditionExpression='userId = :owner AND recordType = :type AND attribute_exists(#book) AND (attribute_not_exists(#status) OR #status <> :deleted)',
+            ExpressionAttributeNames={'#book': 'book', '#title': 'title', '#updated': 'updated_at', '#status': 'status'},
+            ExpressionAttributeValues={':title': title.strip(), ':now': now, ':owner': f'memory-book#{owner}',
+                                       ':type': 'memory-book', ':deleted': 'deleted'},
+            ReturnValues='ALL_NEW')
+    except ClientError as exc:
+        if exc.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+            return respond(404, {'error': 'Collection not found'})
+        raise
+    book = (result.get('Attributes') or {}).get('book')
+    if not isinstance(book, dict):
+        return respond(503, {'error': 'Unable to confirm collection rename'})
+    return respond(200, book)
+
+
+def memory_book_download_name(title):
+    """Build safe RFC 6266 attachment headers, keeping Unicode collection names."""
+    clean = re.sub(r'[\\/\x00-\x1f\x7f"<>:|?*]', '-', title).strip(' .')[:120]
+    if not clean:
+        clean = 'reverie-memory-book'
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]', '_', clean).strip(' .') or 'reverie-memory-book'
+    return 'attachment; filename="' + ascii_name + '.pdf"; filename*=UTF-8\'\'' + quote(clean + '.pdf', safe='')
+
+
 def save_journal_page_book(owner, book_id, body, template_items):
     key = {'uploadId': memory_book_key(owner, book_id)}
     current = table.get_item(Key=key, ConsistentRead=True).get('Item')
@@ -1869,8 +1924,11 @@ def handle_memory_export_status(event, owner):
     if job.get('status') == 'complete' and job.get('objectKey') == f'exports/{owner}/{book_id}/{raw_revision}.pdf':
         params = {'Bucket': BUCKET, 'Key': job['objectKey']}
         result['preview_url'] = s3.generate_presigned_url('get_object', Params=params, ExpiresIn=300)
+        book_row = table.get_item(Key={'uploadId': memory_book_key(owner, book_id)}, ConsistentRead=True).get('Item') or {}
+        title = (book_row.get('book') or {}).get('title') if book_row.get('userId') == f'memory-book#{owner}' else None
+        download_name = memory_book_download_name(title if isinstance(title, str) else 'reverie-memory-book')
         result['download_url'] = s3.generate_presigned_url(
-            'get_object', Params={**params, 'ResponseContentDisposition': 'attachment; filename="reverie-journal.pdf"'}, ExpiresIn=300)
+            'get_object', Params={**params, 'ResponseContentDisposition': download_name}, ExpiresIn=300)
     return respond(200, result)
 
 
@@ -2391,6 +2449,8 @@ def handler(event, context):
         return handle_get_memory_narratives(event, owner)
     if route == 'PUT /memory-books/{book_id}':
         return handle_put_memory_book(event, owner)
+    if route == 'PATCH /memory-books/{book_id}':
+        return handle_rename_memory_book(event, owner)
     if route == 'DELETE /memory-books/{book_id}':
         return handle_delete_memory_book(event, owner)
     if route == 'POST /memory-books/{book_id}/exports':

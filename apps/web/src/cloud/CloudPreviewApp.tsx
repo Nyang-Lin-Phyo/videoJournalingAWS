@@ -224,6 +224,12 @@ function createPreview(onboarded: boolean): { environment: CloudEnvironment; dis
           const saved = { ...structuredClone(book), revision: book.revision + 1 };
           memoryBooks.set(book.id, saved); persistCollections(); return structuredClone(saved);
         },
+        async renameMemoryBook(_token, bookId, title) {
+          const book = memoryBooks.get(bookId);
+          if (!book) throw new Error("Collection not found");
+          const renamed = { ...book, title: title.trim() };
+          memoryBooks.set(bookId, renamed); persistCollections(); return structuredClone(renamed);
+        },
         async deleteMemoryBook(_token, bookId) { memoryBooks.delete(bookId); persistCollections(); },
         async startMemoryExport(_token, bookId) { return { book_id: bookId, revision: memoryBooks.get(bookId)?.revision ?? 0, status: "preview" }; },
         async fetchMemoryExport() { return { status: "preview" }; },

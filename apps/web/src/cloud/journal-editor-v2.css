@@ -196,3 +196,22 @@
 .journal-design-canvas.template-photo-album > header { justify-content: center; border-bottom-width: 2px; }
 .journal-design-canvas.template-story-letter > header { border-bottom-style: double; border-bottom-width: 2px; }
 .journal-design-canvas.template-minimal-record > header { border-bottom: 0; border-left: 2mm solid var(--daily-accent); padding-left: 5mm; }
+
+/* Print-parity mode (v9): neutral A4, no page templates, guidelines or separator rules. */
+.journal-editor-workspace .journal-a4-preview { box-sizing: border-box; width: 210mm; max-width: none; min-width: 210mm; min-height: 297mm; padding: 17mm; border: 0; background: #fffefa; color: #43332e; }
+.journal-editor-workspace { overflow-x: auto; }
+.journal-design-canvas, .journal-design-canvas.template-notebook, .journal-design-canvas.template-field-journal { background-image: none; }
+.journal-design-canvas > header { height: 13mm; padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-start; align-items: flex-start; }
+.journal-design-canvas > header time { color: #43332e; font: normal 24px/1.2 Georgia, serif; }
+.journal-design-canvas .journal-canvas-fieldset { border: 0; }
+.journal-editor-canvas-area { box-sizing: border-box; width: 176mm; min-height: 230mm; height: 230mm; padding: 0; gap: 4mm; }
+.journal-editor-canvas-area.is-fixed-layout { display: block; }
+.journal-editor-canvas-area.is-fixed-layout .journal-block-wrap { position: absolute; left: 0; width: 100%; }
+.journal-editor-canvas-area .journal-design-block { box-sizing: border-box; padding: 2mm; border-color: transparent; border-radius: 0; font-family: Georgia, serif; line-height: 1.65; }
+.journal-editor-canvas-area .journal-design-block > figure img { max-height: 110mm; }
+.journal-editor-canvas-area .journal-design-block .journal-transcript-source,
+.journal-editor-canvas-area .journal-design-block > textarea.journal-editable-paragraph { font-family: Georgia, serif; line-height: 1.65; }
+.journal-design-canvas .journal-source-block-heading { color: #8c675c; font-family: Georgia, serif; font-size: 12px; line-height: 1.4; }
+.journal-design-canvas .journal-page-block figcaption input { font-family: Georgia, serif; font-size: 12px; }
+.journal-design-canvas .journal-note-text { background: transparent !important; border: 0 !important; font-style: normal; }
+.journal-design-canvas.is-page-highlight > header { border: 0 !important; }

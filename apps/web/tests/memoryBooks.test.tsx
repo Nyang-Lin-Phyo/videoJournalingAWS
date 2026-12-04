@@ -192,8 +192,8 @@ describe("journal pages", () => {
     expect(screen.getByRole("button", { name: "Generate PDF" })).toBeDisabled();
     expect(screen.queryByLabelText("Print template")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Previous books" })).not.toBeInTheDocument();
-    const history = screen.getByRole("region", { name: "Saved PDFs" });
-    expect(within(history).getByText("Saved PDFs are available in the connected app.")).toBeVisible();
+    const library = screen.getByRole("region", { name: "Your collections" });
+    expect(within(library).getByText("Choose a collection to preview, download, or rename it.")).toBeVisible();
   });
 
   it("renders text highlights inline in yellow and clears them from the selected block controls", async () => {

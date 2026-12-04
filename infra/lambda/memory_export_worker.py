@@ -4,6 +4,7 @@ import json
 import os
 import io
 import base64
+import math
 import warnings
 import re
 from decimal import Decimal
@@ -631,6 +632,13 @@ def highlighted_text_html(text, highlight, highlight_start=None, highlight_end=N
     return html.escape(text[:first]) + f'<mark>{html.escape(highlight)}</mark>' + html.escape(text[first + len(highlight):])
 
 
+def journal_print_margin(book):
+    try:
+        return max(12, min(35, int(book.get('marginMm', 18))))
+    except (TypeError, ValueError):
+        return 18
+
+
 def render_journal_pages_html(book, pages, image_urls):
     """Render ordered, immutable journal page snapshots as A4 print pages."""
     if not isinstance(pages, list) or not pages:
@@ -723,7 +731,23 @@ def render_journal_pages_html(book, pages, image_urls):
             # Layers do not change source order, only the drawing order when blocks overlap.
             z_index = 600 - (layer if layer is not None else block_index + 1)
             default_width = {'full': 100, 'wide': 75, 'half': 50}[block['width']]
-            layout_style = f'position:relative;z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg);width:{width_percent or default_width}%' + (f';min-height:{height_mm}mm' if height_mm is not None else '')
+            top_mm = block.get('topMm')
+            if top_mm is not None and (isinstance(top_mm, bool) or not isinstance(top_mm, int) or not 0 <= top_mm <= 250):
+                raise ValueError('An absolute block position is invalid')
+            layout_style = f'position:{"absolute" if top_mm is not None else "relative"};z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg);width:{width_percent or default_width}%'
+            if top_mm is not None: layout_style += f';top:{top_mm}mm;left:0;transform-origin:center'
+            # Older saved blocks were laid out in document flow. For those only,
+            # preserve the live renderer's measured collision/overflow guard.
+            # CSS transforms are injected in a second layout pass after measurement,
+            # not applied twice. Absolute v9 blocks do not use these anchors.
+            legacy_anchor = ''
+            if saved_days_only and top_mm is None:
+                legacy_anchor = f' id="journal-block-{len(grouped_days)}-{block_index}"'
+                layout_style = f'position:relative;z-index:{z_index};width:{width_percent or default_width}%'
+                if rotation:
+                    overhang = (210 - 2 * margin) * (width_percent or default_width) / 200 * abs(math.sin(math.radians(rotation)))
+                    layout_style += f';margin-top:{overhang:.3f}mm;margin-bottom:{overhang + 16 * 25.4 / 96:.3f}mm'
+            if height_mm is not None: layout_style += f';min-height:{height_mm}mm'
             if block.get('kind') == 'text':
                 text = block.get('text')
                 if not isinstance(text, str):
@@ -738,7 +762,7 @@ def render_journal_pages_html(book, pages, image_urls):
                     raise ValueError('A selected sentence no longer matches its page block')
                 if block.get('style') == 'note':
                     block_class += ' block-note'
-                block_html.append(f'<div class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{source_heading}{highlighted_text_html(text, highlight, block.get("highlightStart"), block.get("highlightEnd"))}</div>')
+                block_html.append(f'<div{legacy_anchor} class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{source_heading}{highlighted_text_html(text, highlight, block.get("highlightStart"), block.get("highlightEnd"))}</div>')
                 if include_highlights and highlight:
                     highlight_items.append(f'<li class="sentence-highlight"><blockquote>{html.escape(highlight)}</blockquote>{reference}</li>')
             elif block.get('kind') == 'image':
@@ -749,15 +773,16 @@ def render_journal_pages_html(book, pages, image_urls):
                 caption = html.escape(str(block.get('caption', '')))
                 highlighted = ' image-highlight' if show_highlights and block.get('highlight') is True else ''
                 caption_html = f'<figcaption>{caption}</figcaption>' if caption else ''
-                block_html.append(f'<figure class="{block_class} block-image{highlighted}" style="{layout_style}">{source_heading}<img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
+                block_html.append(f'<figure{legacy_anchor} class="{block_class} block-image{highlighted}" style="{layout_style}">{source_heading}<img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
                 if include_highlights and block.get('highlight') is True:
                     highlight_items.append(f'<li class="photo-highlight"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}{reference}</li>')
             else:
                 raise ValueError('A page block kind is invalid')
-        if day_key not in day_lookup:
-            day_lookup[day_key] = {'date': display_date, 'records': [], 'highlight': False, 'templateId': page.get('templateId')}
-            grouped_days.append(day_lookup[day_key])
-        day_group = day_lookup[day_key]
+        # An authored canvas is one physical page; never reflow multiple snapshots
+        # into a date group, which changes positions and breaks saved geometry.
+        day_group = {'date': display_date, 'records': [], 'highlight': False,
+                     'fixed': bool(page['blocks']) and all(block.get('topMm') is not None for block in page['blocks'])}
+        grouped_days.append(day_group)
         day_group['records'].append(
             f'<div class="journal-day-record">' +
             (f'<h2>{title}</h2>' if not saved_days_only else '') +
@@ -770,47 +795,120 @@ def render_journal_pages_html(book, pages, image_urls):
         page_highlight = ' page-highlight' if day_group['highlight'] else ''
         first_class = ' first-page' if day_index == 0 else ''
         date_label = html.escape(day_group['date'])
-        template_class, properties = day_style(day_group['templateId']) if day_group['templateId'] else (' treatment-' + html.escape(str(treatment), quote=True), '')
-        sections.append(f'<section class="journal-page journal-day-page{first_class}{page_highlight}{template_class}" style="{properties}"><header class="journal-page-header">'
+        fixed_class = ' fixed-layout' if day_group['fixed'] else ' legacy-layout'
+        sections.append(f'<section class="journal-page journal-day-page{first_class}{page_highlight}{fixed_class}"><header id="journal-heading-{day_index}" class="journal-page-header">'
                         f'<h1>{date_label}</h1></header>'
                         f'<div class="journal-day-records">{"".join(day_group["records"])}</div></section>')
     appendix = ''
     if include_highlights and highlight_items:
         appendix = '<section class="highlights-page"><h1>Highlights</h1><ol>' + ''.join(highlight_items) + '</ol></section>'
-    css = f'''@page {{ size:A4; margin:{margin}mm {margin}mm 16mm; @bottom-center {{ content:counter(page); color:#8a776b; font-size:9pt }} }}
-      * {{ box-sizing:border-box }} body {{ margin:0; color:{ink}; background:{paper}; font-family:{body_font}; font-size:12pt; line-height:1.55 }}
-      .journal-page {{ page-break-before:always; break-before:page; padding:0 0 4mm; overflow-wrap:anywhere }}
-      .journal-page.first-page {{ page-break-before:auto; break-before:auto }}
-      .journal-page-header {{ border-bottom:1px solid var(--accent,{accent}); margin:0 0 8mm; padding:0 0 4mm }}
-      .journal-page-header time {{ display:block; color:#796b62; font-size:9.5pt; margin-bottom:2mm }}
-      .journal-page-header h1 {{ margin:0; color:var(--accent,{accent}); font-family:{heading_font}; font-size:25pt; font-weight:normal; line-height:1.2 }}
-      .journal-day-record {{ margin:0 0 7mm }} .journal-day-record h2 {{ margin:0 0 3mm; color:{ink}; font-family:{heading_font}; font-size:13pt; font-weight:600; line-height:1.25 }}
+    # Plain pages only. Exported editor pages use absolute physical A4 coordinates;
+    # old unsaved snapshots keep their flowing blocks so no historical words disappear.
+    css = f'''@page {{ size:A4; margin:0; }}
+      * {{ box-sizing:border-box }}
+      body {{ margin:0; background:#fffefa; color:#43332e; font-family:Georgia,serif; font-size:16px; line-height:1.65 }}
+      .journal-page {{ width:210mm; min-height:297mm; padding:17mm; margin:0; break-before:page; overflow-wrap:anywhere; background:#fffefa; }}
+      .journal-page.first-page {{ break-before:auto }}
+      .journal-page.fixed-layout {{ height:297mm; overflow:hidden; break-inside:avoid }}
+      .journal-page-header {{ height:13mm; padding:0; margin:0; border:0 }}
+      .journal-page-header h1 {{ margin:0; color:#43332e; font:normal 18pt/1.2 Georgia,serif }}
+      .journal-day-records, .journal-day-record {{ margin:0; padding:0 }}
+      .journal-day-record h2 {{ margin:0 0 3mm; font:600 13pt Georgia,serif }}
       .journal-page-blocks {{ font-size:0; line-height:normal }}
-      .journal-source-heading {{ clear:both; margin:7mm 0 2mm; color:var(--accent,{accent}); font-family:{heading_font}; font-size:12pt; font-weight:normal }}
-      .page-block {{ display:block; min-width:0; margin:0 0 6mm; color:{ink}; font-size:12pt; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; orphans:2; widows:2 }}
-      .journal-day-page .page-block {{ box-sizing:border-box; padding:2.65mm; line-height:1.65 }}
-      .width-full {{ width:100% }} .width-wide {{ width:74% }} .width-half {{ width:49% }}
-      .journal-day-page .width-full {{ width:100% }} .journal-day-page .width-wide {{ width:75% }} .journal-day-page .width-half {{ width:50% }}
-      .block-note {{ padding:4mm 5mm; background:var(--noteBackground,{note_background}); border-left:1.2mm solid var(--noteBorder,{note_border}); color:#5e5149; font-style:italic }}
-      .block-image {{ white-space:normal; text-align:center; break-inside:avoid; page-break-inside:avoid; padding:2mm; border:1px solid var(--photoBorder,{photo_border}) }}
-      .block-image img {{ display:block; width:100%; max-width:100%; max-height:155mm; object-fit:contain; margin:0 auto }}
-      .block-image figcaption {{ margin-top:2mm; color:#75675e; font-size:10pt; text-align:center }}
-      .image-highlight {{ outline:1.2mm solid #ead6a2; outline-offset:1mm }}
-      .page-highlight .journal-page-header {{ border-bottom:1.2mm solid #ead6a2 }}
-      .page-highlight .journal-page-header::after {{ content:'Selected page'; display:block; color:var(--accent,{accent}); font-size:8pt; letter-spacing:.08em; text-transform:uppercase; margin-top:2mm }}
-      .highlights-page {{ page-break-before:always; break-before:page }} .highlights-page h1 {{ color:var(--accent,{accent}); font-family:{heading_font}; font-size:26pt; font-weight:normal }}
-      .highlights-page ol {{ list-style:none; margin:8mm 0 0; padding:0 }} .highlights-page li {{ margin:0 0 8mm; padding:0 0 5mm; border-bottom:1px solid #e4ddd6; break-inside:avoid }}
-      .highlights-page li small {{ display:block; margin-top:1mm; color:#786b63; font-size:9pt }} .highlights-page blockquote {{ margin:0; border-left:1mm solid #ead6a2; padding-left:4mm; font-size:13pt }}
-      .highlights-page .photo-highlight img {{ display:block; max-width:55mm; max-height:45mm; object-fit:contain; margin-bottom:2mm }}
-      .highlights-page .whole-page-highlight p {{ margin:2mm 0 0; color:#665951 }}
-      .eyebrow {{ color:var(--accent,{accent}); font-size:8pt; letter-spacing:.08em; text-transform:uppercase }}
-      mark {{ background:#f4df91; color:inherit; padding:0 .04em }}
-      .journal-page.treatment-field-journal {{ background-image:radial-gradient(var(--pattern-ink,{accent}22) .55px,transparent .55px); background-size:4mm 4mm }}
-      .treatment-photo-album .journal-page-header {{ text-align:center; border-bottom-width:2px }}
-      .treatment-story-letter .journal-page-header {{ border-bottom:2px double var(--accent,{accent}); padding-bottom:6mm }}
-      .treatment-minimal-record .journal-page-header {{ border-bottom:0; border-left:2mm solid var(--accent,{accent}); padding-left:5mm }}
-      .journal-page.treatment-notebook {{ background-image:repeating-linear-gradient(transparent 0,transparent 8mm,var(--pattern-ink,{accent}16) 8.1mm,transparent 8.3mm) }}'''
-    return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body class="treatment-' + html.escape(str(treatment)) + '">' + ''.join(sections) + appendix + '</body></html>'
+      .journal-page.fixed-layout .journal-page-blocks {{ position:relative; width:176mm; height:230mm }}
+      .page-block {{ box-sizing:border-box; display:block; min-width:0; margin:0 0 4mm;
+        padding:2mm; color:#43332e; font-family:Georgia,serif; line-height:1.65;
+        white-space:pre-wrap; overflow-wrap:anywhere }}
+      .fixed-layout .page-block {{ margin:0; border:0; border-radius:0 }}
+      .width-full {{ width:100% }} .width-wide {{ width:75% }} .width-half {{ width:50% }}
+      .block-note {{ background:none; border:0; font-style:normal }}
+      .block-image {{ margin:0 0 4mm; border:0; white-space:normal; text-align:center; break-inside:avoid }}
+      .block-image img {{ display:block; width:100%; max-width:100%; max-height:110mm;
+        object-fit:contain; margin:0 auto }}
+      .block-image figcaption {{ margin-top:2mm; color:#75675e; font:normal 9pt Georgia,serif }}
+      .journal-source-heading {{ margin:0 0 2mm; font:normal 9pt/1.4 Georgia,serif; color:#8c675c }}
+      .image-highlight {{ outline:1mm solid #ead6a2 }}
+      mark {{ background:#f4df91; color:inherit }}
+      .highlights-page {{ width:210mm; padding:17mm; break-before:page }}
+      .highlights-page h1 {{ margin:0 0 8mm; font:normal 24pt Georgia,serif }}
+      .highlights-page ol {{ list-style:none; padding:0; margin:0 }}
+      .highlights-page li {{ margin:0 0 8mm; break-inside:avoid }}
+      .highlights-page li small {{ display:block; margin-top:2mm; color:#786b63; font-size:9pt }}
+      .highlights-page blockquote {{ margin:0; font-size:13pt }}
+      .highlights-page .photo-highlight img {{ max-width:55mm; max-height:45mm; object-fit:contain }}'''
+    return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body>' + ''.join(sections) + appendix + '</body></html>'
+
+
+def journal_print_transforms(document, placements, margin_mm):
+    """Keep canvas transforms when the measured printed block has room."""
+    px_per_mm = 96 / 25.4
+    margin = margin_mm * px_per_mm
+    bottom_margin = 16 * px_per_mm
+    # A block fragmented by pagination has an anchor on each of its sheets.
+    fragmented, seen = set(), set()
+    for page in document.pages:
+        anchored = page.anchors.keys() & placements.keys()
+        fragmented.update(seen & anchored)
+        seen.update(anchored)
+
+    rules = []
+    for page in document.pages:
+        bounds = {key: box for key, box in page.anchors.items()
+                  if key.startswith(('journal-block-', 'journal-heading-'))}
+        for anchor, box in list(bounds.items()):
+            if anchor not in placements or anchor in fragmented:
+                continue
+            x, y, rotation = placements[anchor]
+            center_x, center_y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            half_width, half_height = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
+            for dy_mm, angle in dict.fromkeys(((y, rotation), (0, rotation), (y, 0), (0, 0))):
+                radians = math.radians(angle)
+                cosine, sine = abs(math.cos(radians)), abs(math.sin(radians))
+                width = half_width * cosine + half_height * sine
+                height = half_height * cosine + half_width * sine
+                min_x = margin - center_x + width
+                max_x = page.width - margin - center_x - width
+                if min_x > max_x + .001:
+                    continue
+                dx = max(min_x, min(x * px_per_mm, max_x))
+                dy = dy_mm * px_per_mm
+                candidate = (center_x + dx - width, center_y + dy - height,
+                             center_x + dx + width, center_y + dy + height)
+                left, top, right, bottom = candidate
+                if top < margin - .001 or bottom > page.height - bottom_margin + .001:
+                    continue
+                if any(left < other[2] and right > other[0] and top < other[3] and bottom > other[1]
+                       for key, other in bounds.items() if key != anchor):
+                    continue
+                if abs(dx) > .001 or dy or angle:
+                    rules.append(f'#{anchor} {{ transform:translate({dx:.6f}px,{dy:.6f}px) rotate({angle}deg) }}')
+                    bounds[anchor] = candidate
+                break
+    return '\n'.join(rules)
+
+
+def write_journal_pages_pdf(book, pages, image_urls):
+    source = render_journal_pages_html(book, pages, image_urls)
+    html_doc = HTML(string=source, url_fetcher=safe_fetcher)
+    if book.get('savedDaysOnly') is not True:
+        return html_doc.write_pdf()
+    placements = {}
+    for page_index, page in enumerate(pages):
+        for block_index, block in enumerate(page['blocks']):
+            x, y, rotation = int(block.get('x', 0)), int(block.get('y', 0)), int(block.get('rotation', 0))
+            # v9 blocks already have physical A4 positions and must never
+            # receive the legacy transform a second time.
+            if block.get('topMm') is None and (x or y or rotation):
+                placements[f'journal-block-{page_index}-{block_index}'] = (x, y, rotation)
+    if not placements:
+        return html_doc.write_pdf()
+    measured = html_doc.render()
+    transforms = journal_print_transforms(measured, placements, journal_print_margin(book))
+    if not transforms:
+        return measured.write_pdf()
+    # Transforms change painted positions without changing line wrapping or page breaks.
+    source = source.replace('</style>', '\n' + transforms + '</style>', 1)
+    return HTML(string=source, url_fetcher=safe_fetcher).write_pdf()
 
 
 def measure_notebook_writing_heights(document, book):
@@ -906,13 +1004,13 @@ def handler(event, context):
                 raise ValueError('Selected photos exceed the book size limit')
             image_urls[photo_id] = 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
         if page_mode:
-            html_source = render_journal_pages_html(book, pages, image_urls)
+            data = write_journal_pages_pdf(book, pages, image_urls)
         else:
             html_source = render_html(book, image_urls)
-        if not page_mode and memory_template(book).get('id') == 'notebook-v1':
-            preflight = HTML(string=html_source, url_fetcher=safe_fetcher).render()
-            html_source = render_html(book, image_urls, measure_notebook_writing_heights(preflight, book))
-        data = HTML(string=html_source, url_fetcher=safe_fetcher).write_pdf()
+            if memory_template(book).get('id') == 'notebook-v1':
+                preflight = HTML(string=html_source, url_fetcher=safe_fetcher).render()
+                html_source = render_html(book, image_urls, measure_notebook_writing_heights(preflight, book))
+            data = HTML(string=html_source, url_fetcher=safe_fetcher).write_pdf()
         if table.get_item(Key={'uploadId': f'account#{owner}'}, ConsistentRead=True).get('Item'):
             return {'ignored': True}
         if not memory_book_is_active(owner, book_id):

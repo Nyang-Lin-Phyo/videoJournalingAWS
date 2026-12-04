@@ -131,8 +131,8 @@ class ExportSnapshotTests(unittest.TestCase):
         ]
         rendered = worker.render_journal_pages_html(book, pages, {'photo-id':'data:image/jpeg;base64,ZmFrZQ=='})
         self.assertLess(rendered.index('Reordered later entry'), rendered.index('Second printed entry'))
-        self.assertIn('first-page page-highlight treatment-field-journal', rendered)
-        self.assertIn('journal-day-page treatment-photo-album', rendered)
+        self.assertIn('first-page page-highlight legacy-layout', rendered)
+        self.assertIn('journal-day-page legacy-layout', rendered)
         self.assertIn('width-half', rendered)
         self.assertIn('width-wide', rendered)
         self.assertIn('width-full', rendered)
@@ -144,6 +144,30 @@ class ExportSnapshotTests(unittest.TestCase):
         self.assertIn('display:block; min-width:0', rendered)
         for number in range(120):
             self.assertIn(f'Paragraph {number}:', rendered)
+
+    def test_absolute_daily_layout_is_not_reflowed_or_templated(self):
+        book = {'contentMode': 'journal-pages', 'savedDaysOnly': True,
+                'timezone': 'America/New_York', 'templateId': 'notebook-v1'}
+        pages = [{'journalId': 'day', 'title': 'Unformatted machine title',
+                  'date': '2026-11-20T05:00:00+00:00',
+                  'blocks': [{'id': 'left', 'kind': 'text', 'width': 'wide',
+                              'topMm': 20, 'x': 14, 'y': 7, 'rotation': -12,
+                              'widthPercent': 65, 'text': 'A paragraph stays here.'},
+                             {'id': 'right', 'kind': 'text', 'width': 'half',
+                              'topMm': 92, 'x': 5, 'text': 'Another box.'}]}]
+        rendered = worker.render_journal_pages_html(book, pages, {})
+        self.assertIn('fixed-layout', rendered)
+        self.assertIn('top:20mm;left:0', rendered)
+        self.assertIn('top:92mm;left:0', rendered)
+        self.assertIn('translate(14mm,7mm) rotate(-12deg)', rendered)
+        self.assertIn('November 20, 2026', rendered)
+        self.assertNotIn('Unformatted machine title</h2>', rendered)
+        self.assertNotIn('treatment-notebook', rendered)
+        self.assertNotIn('repeating-linear-gradient', rendered)
+        self.assertIn('border:0', rendered)
+        with self.assertRaisesRegex(ValueError, 'absolute block position'):
+            worker.render_journal_pages_html(book, [{**pages[0],
+                'blocks': [{**pages[0]['blocks'][0], 'topMm': -5}]}], {})
 
     def test_render_respects_z_order_independent_of_block_text_order(self):
         book = {'contentMode': 'journal-pages', 'includeHighlights': False}

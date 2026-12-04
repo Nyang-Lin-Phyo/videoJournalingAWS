@@ -1,4 +1,3 @@
-import templateCatalog from "../../../../infra/lambda/memory-book-templates.json";
 import "./journal-editor-v2.css";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -404,7 +403,32 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   async function save() {
     setBusy(true); setError(""); setNotice("");
     try {
-      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: pageSnapshot.blocks, highlightPage: pageSnapshot.highlightPage, templateId: pageSnapshot.templateId });
+      // Freeze the *untransformed* grid baseline to physical A4 coordinates. The existing
+      // x/y translation and rotation remain unchanged, so legacy pages keep their appearance.
+      const canvas = canvasRef.current;
+      if (!canvas) throw new Error("The page canvas is not available.");
+      const fixedBlocks = pageSnapshot.blocks.map(block => {
+        const frame = document.getElementById(`journal-frame-${block.id}`);
+        const wrapper = frame?.parentElement;
+        if (!wrapper || !frame) throw new Error("A page element is missing. Reload the editor and retry.");
+        // Reject clipped output rather than silently dropping words or photographs.
+        // Bounding rectangles include rotation, unlike offsetTop (the saved baseline).
+        const paperBounds = canvas.getBoundingClientRect();
+        const boxBounds = frame.getBoundingClientRect();
+        if (paperBounds.width > 0 && boxBounds.width > 0 &&
+            (boxBounds.left < paperBounds.left - 3 || boxBounds.right > paperBounds.right + 3 ||
+             boxBounds.top < paperBounds.top - 3 || boxBounds.bottom > paperBounds.bottom + 3)) {
+          throw new Error("A box extends past the printable page. Move or resize it before saving.");
+        }
+        const topMm = block.topMm ?? Math.round(wrapper.offsetTop / MM);
+        const measuredHeightMm = Math.round(frame.offsetHeight / MM);
+        const heightMm = Math.max(block.heightMm ?? 15, measuredHeightMm || 0);
+        if (topMm < 0 || topMm > 230 || heightMm > 260) {
+          throw new Error("A box is outside the printable page. Move or resize it before saving.");
+        }
+        return { ...block, topMm, heightMm, widthPercent: defaultWidth(block) };
+      });
+      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: fixedBlocks, highlightPage: pageSnapshot.highlightPage, templateId: pageSnapshot.templateId });
       savedPage.current = structuredClone(saved);
       setPage(saved); setNotice("Page saved.");
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to save this page."); }
@@ -428,7 +452,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       }
       setPhotos(library);
       const id = crypto.randomUUID();
-      setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "image", width: "wide", photoId, heightMm: 80 }) }) : current);
+      setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "image", width: "wide", photoId, heightMm: 80, ...(current.blocks.every(block => block.topMm !== undefined) ? { topMm: Math.min(220, Math.max(20, ...current.blocks.map(block => (block.topMm ?? 0) + (block.heightMm ?? 30) + 7))) } : {}) }) }) : current);
       setSelectedId(id);
       setNotice(isPreview ? "Photo added to this local preview. Save the page to keep its placement." : "Private photo uploaded. Save the page to keep its placement.");
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to add photo."); }
@@ -450,7 +474,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   }
   function addText() {
     const id = uniqueBlockId(pageSnapshot.blocks);
-    setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "text", width: "wide", widthPercent: 75, text: "", fontSize: 16, heightMm: 15 }) }) : current);
+    setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "text", width: "wide", widthPercent: 75, text: "", fontSize: 16, heightMm: 15, ...(current.blocks.every(block => block.topMm !== undefined) ? { topMm: Math.min(220, Math.max(20, ...current.blocks.map(block => (block.topMm ?? 0) + (block.heightMm ?? 30) + 7))) } : {}) }) }) : current);
     setSelectedId(id);
     setEditingId(id); // Inserting a blank box should let the user type immediately.
   }
@@ -461,18 +485,12 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
     setNotice("Page reset to its last saved state."); setError("");
   }
 
-  const dailyStyle = templateCatalog.templates.find(template => template.id === (page.templateId ?? "notebook-v1"))?.dailyPrint;
-  const templateStyle = {
-    "--daily-accent": dailyStyle?.accent,
-    "--daily-note-background": dailyStyle?.noteBackground,
-    "--daily-note-border": dailyStyle?.noteBorder,
-    "--daily-photo-border": dailyStyle?.photoBorder,
-  } as React.CSSProperties;
+  const displayDate = new Date(page.date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: timezone });
 
   return <section className="journal-page-editor">
     <div className="journal-editor-top"><button type="button" className="button button-secondary" onClick={onBack}>← Journal history</button><span>DAY {page.revision ? `REVISION ${page.revision}` : "DRAFT"}</span><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={() => setReloadKey(value => value + 1)}>Refresh recordings</button></div>
     <div className="journal-editor-heading"><p className="eyebrow">YOUR DAILY PAGE</p><h1>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long", timeZone: timezone })}</h1><p>{page.sources?.length ?? 0} recording{page.sources?.length === 1 ? "" : "s"} combined · Original transcript wording is locked, but you can arrange its box.</p>{!!page.sources?.length && <ul className="journal-day-sources">{page.sources.map(source => <li key={source.id}>{source.title} <time>{new Date(source.date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: timezone })}</time></li>)}</ul>}</div>
-    <div className="journal-editor-actions"><label>Page template <select value={page.templateId ?? "notebook-v1"} disabled={busy} onChange={e => setPage({ ...page, templateId: e.target.value })}>{templateCatalog.templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label><label><input type="checkbox" checked={page.highlightPage} disabled={busy} onChange={e => setPage({ ...page, highlightPage: e.target.checked })}/> Highlight this page</label><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
+    <div className="journal-editor-actions"><label><input type="checkbox" checked={page.highlightPage} disabled={busy} onChange={e => setPage({ ...page, highlightPage: e.target.checked })}/> Highlight this page</label><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
     <p className="journal-canvas-hint">Click a text box to edit its words. Drag the surrounding frame area to move it. Use the corner handles to resize and the round handle to rotate. Original recordings stay locked.</p>
     {error && <p className="journal-editor-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {layerOverlay && typeof document !== "undefined" && createPortal(
@@ -485,15 +503,15 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
         <span className="journal-layer-floating-name">{layerOverlay.name}</span>
       </div>, document.body)}
     <div className="journal-editor-workspace">
-      <article className={`journal-a4-preview journal-design-canvas template-${dailyStyle?.treatment ?? "notebook"} ${page.highlightPage ? "is-page-highlight" : ""}`} style={templateStyle} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
-        <header><strong>{page.title}</strong><time>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long", timeZone: timezone })}</time></header>
+      <article className={`journal-a4-preview journal-design-canvas ${page.highlightPage ? "is-page-highlight" : ""}`} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
+        <header><time>{displayDate}</time></header>
         <fieldset disabled={busy} className="journal-canvas-fieldset">
-          <div className="journal-page-blocks journal-editor-canvas-area" ref={canvasRef}>
+          <div className={`journal-page-blocks journal-editor-canvas-area${page.blocks.every(block => block.topMm !== undefined) ? " is-fixed-layout" : ""}`} ref={canvasRef}>
             {page.blocks.map((block, index) => {
               const selected = selectedId === block.id;
               const source = block.kind === "text" && block.source ? page.sources?.find(value => value.id === block.sourceJournalId) : undefined;
               const firstSourceBlock = !!source && !page.blocks.slice(0, index).some(value => value.kind === "text" && value.source && value.sourceJournalId === source.id);
-              return <div className="journal-block-wrap" key={block.id} style={{ zIndex: 600 - (block.layer ?? index + 1) }}>
+              return <div className="journal-block-wrap" key={block.id} style={{ zIndex: 600 - (block.layer ?? index + 1), ...(block.topMm !== undefined ? { top: `${block.topMm}mm` } : {}) }}>
                 <section id={`journal-frame-${block.id}`} className={`journal-page-block journal-design-block width-${block.width} ${selected ? "is-selected" : ""} ${editingId === block.id ? "is-text-editing" : ""} ${block.kind === "text" && block.style === "note" ? "is-note" : ""}`}
                   tabIndex={0} role="group" aria-label={`${block.kind === "text" ? (block.source ? "Original transcript box" : "Added text box") : "Photo box"} ${index + 1}`}
                   style={{ width: `${defaultWidth(block)}%`, minHeight: block.heightMm ? `${block.heightMm}mm` : undefined, transform: `translate(${block.x ?? 0}mm, ${block.y ?? 0}mm) rotate(${block.rotation ?? 0}deg)` }}

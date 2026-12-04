@@ -53,8 +53,8 @@ export type JournalSummary = {
   page_available?: boolean;
 };
 export type JournalPageBlock =
-  | { id: string; kind: "text"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; text: string; style?: "paragraph" | "note"; highlight?: string; highlightStart?: number; highlightEnd?: number; source?: boolean; sourceJournalId?: string; x?: number; y?: number; rotation?: number; fontSize?: number }
-  | { id: string; kind: "image"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; photoId: string; caption?: string; highlight?: boolean; x?: number; y?: number; rotation?: number };
+  | { id: string; kind: "text"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; topMm?: number; text: string; style?: "paragraph" | "note"; highlight?: string; highlightStart?: number; highlightEnd?: number; source?: boolean; sourceJournalId?: string; x?: number; y?: number; rotation?: number; fontSize?: number }
+  | { id: string; kind: "image"; name?: string; layer?: number; width: "full" | "wide" | "half"; widthPercent?: number; heightMm?: number; topMm?: number; photoId: string; caption?: string; highlight?: boolean; x?: number; y?: number; rotation?: number };
 export type JournalPage = { journalId: string; dayKey?: string; timezone?: string; sources?: { id: string; title: string; date: string }[]; title: string; date: string; revision: number; blocks: JournalPageBlock[]; highlightPage: boolean; templateId?: string; originalText?: string };
 export async function fetchJournalPage(token: string, journalId: string): Promise<JournalPage> {
   const response = await fetch(`${base()}/journals/${encodeURIComponent(journalId)}/page`, { headers: headers(token), cache: "no-store" });
@@ -155,6 +155,15 @@ export async function saveMemoryBook(token: string, book: MemoryBookRecord): Pro
     throw new Error(message);
   }
   return await response.json() as MemoryBookRecord;
+}
+export async function renameMemoryBook(token: string, bookId: string, title: string): Promise<MemoryBookRecord> {
+  const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}`, {
+    method: "PATCH", headers: headers(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ title }), cache: "no-store",
+  });
+  const result = await response.json() as MemoryBookRecord & { error?: string };
+  if (!response.ok) throw new Error(result.error || `Unable to rename collection (HTTP ${response.status}).`);
+  return result;
 }
 export async function deleteMemoryBook(token: string, bookId: string): Promise<void> {
   const response = await fetch(`${base()}/memory-books/${encodeURIComponent(bookId)}`, {
