@@ -6,6 +6,7 @@ import { useCloudEnvironment } from "./CloudEnvironment";
 import type { JournalPage, JournalPageBlock, MemoryPhoto } from "./analysisApi";
 import { constrainDrag, correctionToBounds } from "./journalCanvasGeometry";
 import { addFrontLayer, layersFrontToBack, moveLayerToIndex, normalizeLayers, nudgeLayer } from "./journalLayering";
+import { highlightRange, selectedHighlight, updateTextHighlight } from "./journalHighlights";
 
 type Gesture = {
   id: string; mode: "move" | "resize" | "rotate"; edge?: string; pointerId: number;
@@ -29,6 +30,12 @@ type LayerPointerDrag = {
   name: string;
   icon: string;
 };
+
+function renderHighlightedText(block: Extract<JournalPageBlock, { kind: "text" }>) {
+  const range = highlightRange(block.text, block);
+  if (!range) return block.text;
+  return <>{block.text.slice(0, range.start)}<mark style={{ backgroundColor: "#f1d976", color: "#43332e", padding: "0 1px" }}>{block.text.slice(range.start, range.end)}</mark>{block.text.slice(range.end)}</>;
+}
 const LAYER_DRAG_THRESHOLD = 5;
 const LAYER_SETTLE_MS = 190;
 const MM = 96 / 25.4;
@@ -430,10 +437,10 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   function markSelection(id: string) {
     const active = selection?.id === id ? selection : null;
     const area = document.getElementById(`journal-block-${id}`) as HTMLTextAreaElement | null;
-    const selected = active ? area?.value.slice(active.start, active.end) : "";
-    if (!selected?.trim()) { setError("Select a sentence in added text first."); return; }
-    update(id, block => block.kind === "text" ? { ...block, highlight: selected } : block);
-    setSelection(null); setNotice("Sentence marked as a highlight. Save the page to keep it."); setError("");
+    const selected = active && area ? selectedHighlight(area.value, active.start, active.end) : null;
+    if (!selected) { setError("Select a complete sentence or phrase in added text first."); return; }
+    update(id, block => block.kind === "text" ? { ...block, ...selected } : block);
+    setEditingId(null); setSelection(null); setNotice("Sentence marked as a highlight. Save the page to keep it."); setError("");
   }
   function deleteBlock(id: string) {
     const block = pageSnapshot.blocks.find(value => value.id === id);
@@ -479,7 +486,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       </div>, document.body)}
     <div className="journal-editor-workspace">
       <article className={`journal-a4-preview journal-design-canvas template-${dailyStyle?.treatment ?? "notebook"} ${page.highlightPage ? "is-page-highlight" : ""}`} style={templateStyle} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
-        <header><strong>{page.title}</strong><time>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long" })}</time></header>
+        <header><strong>{page.title}</strong><time>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long", timeZone: timezone })}</time></header>
         <fieldset disabled={busy} className="journal-canvas-fieldset">
           <div className="journal-page-blocks journal-editor-canvas-area" ref={canvasRef}>
             {page.blocks.map((block, index) => {
@@ -516,9 +523,8 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
                     {(["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const).map(edge => <button key={edge} type="button" className={`journal-design-handle journal-edge-${edge}`} aria-label={`Resize ${edge} edge`} onPointerDown={e => startGesture(block.id, "resize", e, edge)} onPointerMove={updateGesture} onPointerUp={endGesture} onPointerCancel={endGesture}/>)}
                   </>}
                   {block.kind === "text" ? <>
-                    {block.source ? <p id={`journal-block-${block.id}`} className="journal-transcript-source" style={{ fontSize: `${block.fontSize ?? 16}px` }}>{block.text}</p> : <textarea id={`journal-block-${block.id}`} ref={fitNote} rows={1} wrap="soft" aria-label={`Added text ${index + 1}`} readOnly={editingId !== block.id} tabIndex={editingId === block.id ? 0 : -1} value={block.text} onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditingId(null); e.currentTarget.blur(); } }} onChange={e => { fitNote(e.currentTarget); const changed = e.target.value; update(block.id, value => value.kind === "text" ? { ...value, text: changed, highlight: value.highlight && !changed.includes(value.highlight) ? undefined : value.highlight } : value); setSelection({ id: block.id, start: e.target.selectionStart, end: e.target.selectionEnd }); }} onSelect={e => setSelection({ id: block.id, start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })} className={`journal-editable-paragraph${editingId === block.id ? " is-editing" : ""}${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}/>}
+                    {block.source ? <p id={`journal-block-${block.id}`} className="journal-transcript-source" style={{ fontSize: `${block.fontSize ?? 16}px` }}>{block.text}</p> : block.highlight && editingId !== block.id ? <p id={`journal-block-${block.id}`} tabIndex={0} onClick={() => setEditingId(block.id)} onKeyDown={e => { if (e.key === "Enter") setEditingId(block.id); }} className={`journal-transcript-source journal-highlighted-text${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}>{renderHighlightedText(block)}</p> : <textarea id={`journal-block-${block.id}`} ref={fitNote} rows={1} wrap="soft" aria-label={`Added text ${index + 1}`} readOnly={editingId !== block.id} tabIndex={editingId === block.id ? 0 : -1} value={block.text} onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditingId(null); e.currentTarget.blur(); } }} onChange={e => { fitNote(e.currentTarget); const changed = e.target.value; update(block.id, value => value.kind === "text" ? { ...value, text: changed, ...updateTextHighlight(value.text, changed, value) } : value); setSelection({ id: block.id, start: e.target.selectionStart, end: e.target.selectionEnd }); }} onSelect={e => setSelection({ id: block.id, start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })} className={`journal-editable-paragraph${editingId === block.id ? " is-editing" : ""}${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}/>}
                     {block.source && <span className="journal-source-lock" aria-label="Transcript text is locked">Transcript locked</span>}
-                    {!block.source && block.highlight && <p className="journal-highlight-chip">Highlighted: <mark>{block.highlight}</mark> <button type="button" onClick={() => update(block.id, value => value.kind === "text" ? { ...value, highlight: undefined } : value)}>Clear</button></p>}
                   </> : <figure className={block.highlight ? "is-photo-highlight" : ""}>{photoUrl(block.photoId) ? <img src={photoUrl(block.photoId)} alt={block.caption || "Private journal photo"} draggable={false} onError={() => { if (retryPhotos.current.has(block.photoId)) return; retryPhotos.current.add(block.photoId); void services.fetchMemoryPhotos(accessToken).then(library => setPhotos(library)).catch(() => {}); }}/> : <div className="journal-photo-pending">Photo preview unavailable · Refresh photos from the inspector</div>}<figcaption><input aria-label="Photo caption" placeholder="Add a caption" value={block.caption ?? ""} onChange={e => update(block.id, value => value.kind === "image" ? { ...value, caption: e.target.value } : value)}/></figcaption></figure>}
                 </section>
               </div>;
@@ -544,7 +550,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
             <ScrubField label="Angle" value={selectedBlock.rotation ?? 0} min={-30} max={30} unit="°" onChange={n => update(selectedBlock.id, value => ({ ...value, rotation: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, rotation: 0 }))}/>
             <ScrubField label="Horizontal" value={selectedBlock.x ?? 0} min={-X_LIMIT} max={X_LIMIT} unit="mm" onChange={n => update(selectedBlock.id, value => ({ ...value, x: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, x: 0 }))}/>
             <ScrubField label="Vertical" value={selectedBlock.y ?? 0} min={-Y_LIMIT} max={Y_LIMIT} unit="mm" onChange={n => update(selectedBlock.id, value => ({ ...value, y: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, y: 0 }))}/>
-            <div className="journal-options-actions">{selectedBlock.kind === "text" && !selectedBlock.source && <button type="button" onClick={() => markSelection(selectedBlock.id)}>Highlight selection</button>}{selectedBlock.kind === "image" && <button type="button" onClick={() => void refreshPhotos().catch(e => setError(e instanceof Error ? e.message : "Unable to reload photos."))}>Refresh photos</button>}{!blockIsSource(selectedBlock) && <button type="button" className="journal-delete-block" aria-label={`Delete ${selectedBlock.kind === "text" ? "added text" : "photo"}`} onClick={() => deleteBlock(selectedBlock.id)}>Delete {selectedBlock.kind === "text" ? "text" : "photo"}</button>}</div>
+            <div className="journal-options-actions">{selectedBlock.kind === "text" && !selectedBlock.source && <button type="button" onClick={() => markSelection(selectedBlock.id)}>Highlight selection</button>}{selectedBlock.kind === "text" && !selectedBlock.source && selectedBlock.highlight && <button type="button" onClick={() => update(selectedBlock.id, value => value.kind === "text" ? { ...value, highlight: undefined, highlightStart: undefined, highlightEnd: undefined } : value)}>Clear highlight</button>}{selectedBlock.kind === "image" && <button type="button" onClick={() => void refreshPhotos().catch(e => setError(e instanceof Error ? e.message : "Unable to reload photos."))}>Refresh photos</button>}{!blockIsSource(selectedBlock) && <button type="button" className="journal-delete-block" aria-label={`Delete ${selectedBlock.kind === "text" ? "added text" : "photo"}`} onClick={() => deleteBlock(selectedBlock.id)}>Delete {selectedBlock.kind === "text" ? "text" : "photo"}</button>}</div>
             <p className="journal-inspector-help">Scrub the label sideways or type a number. Use ↺ beside a value to reset only that property. Text boxes grow to show every line, just like the transcript; Height is only a minimum.</p>
           </div> : <div className="journal-inspector-empty"><span aria-hidden="true">✦</span><p>Select a text or photo box to edit its layout here.</p></div>}
         </div> : <div id="journal-layers-panel" role="tabpanel" aria-labelledby="journal-layers-tab" className="journal-layers-panel">

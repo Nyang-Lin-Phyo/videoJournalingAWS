@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useCloudEnvironment } from "./CloudEnvironment";
 import type { MemoryBookRecord, MemoryExportHistoryItem } from "./analysisApi";
 
-type ExportSelection = { bookId: string; revision: number; downloadWhenReady: boolean };
+type ExportSelection = { bookId: string; revision: number };
 
 export function JournalPageBooks() {
   const { accessToken, services, isPreview } = useCloudEnvironment();
@@ -49,7 +49,7 @@ export function JournalPageBooks() {
     if (!selection) return;
     let active = true;
     let timer: number | undefined;
-    const { bookId, revision, downloadWhenReady } = selection;
+    const { bookId, revision } = selection;
     async function check() {
       try {
         const result = await services.fetchMemoryExport(accessToken, bookId, revision);
@@ -59,13 +59,8 @@ export function JournalPageBooks() {
           return;
         }
         setHistory(items => items.map(item => item.revision === revision ? { ...item, status: result.status } : item));
-        if (!result.download_url) throw new Error("The PDF could not be prepared. Try downloading again.");
+        if (!result.download_url) throw new Error("The PDF could not be prepared. Try generating it again.");
         setLinks({ download_url: result.download_url, preview_url: result.preview_url });
-        if (downloadWhenReady) {
-          const download = document.createElement("a");
-          download.href = result.download_url;
-          download.click();
-        }
         setBusy(false);
       } catch (e) {
         if (!active) return;
@@ -77,7 +72,7 @@ export function JournalPageBooks() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [accessToken, selection, services]);
 
-  async function downloadBook() {
+  async function generatePdf() {
     if (!start || !end || start > end || busy) return;
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     setBusy(true);
@@ -87,7 +82,7 @@ export function JournalPageBooks() {
     try {
       const journals = await services.fetchJournalsInRange(accessToken, start, end, timezone);
       const entries = journals.filter(item => item.page_available ?? item.status === "completed").map(journal => ({ id: journal.upload_id, title: journal.title, date: journal.created_at, included: true }));
-      if (!entries.length) throw new Error("No saved journal pages in this date range.");
+      if (!entries.length) throw new Error("No journal pages are available in this date range.");
       const book = await services.saveMemoryBook(accessToken, {
         id: crypto.randomUUID(), title: start === end ? `Journal pages · ${start}` : `Journal pages · ${start} to ${end}`,
         subtitle: "", contentMode: "journal-pages", savedDaysOnly: true, templateId: "notebook-v1",
@@ -97,7 +92,7 @@ export function JournalPageBooks() {
       const job = await services.startMemoryExport(accessToken, book.id);
       setBooks(items => [book, ...items]);
       setHistoryBook(book.id);
-      setSelection({ bookId: book.id, revision: job.revision, downloadWhenReady: true });
+      setSelection({ bookId: book.id, revision: job.revision });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to prepare the PDF.");
       setBusy(false);
@@ -145,19 +140,19 @@ export function JournalPageBooks() {
     <header className="memory-head">
       <h1>Memory books</h1>
     </header>
-    <form onSubmit={event => { event.preventDefault(); void downloadBook(); }}>
+    <form onSubmit={event => { event.preventDefault(); void generatePdf(); }}>
       <div className="memory-actions">
         <label>Start date <input required type="date" value={start} max={end || undefined} disabled={busy} onChange={e => { setStart(e.target.value); setLinks(null); setError(""); }}/></label>
         <label>End date <input required type="date" value={end} min={start || undefined} disabled={busy} onChange={e => { setEnd(e.target.value); setLinks(null); setError(""); }}/></label>
-        <button className="button" disabled={busy || isPreview || !start || !end || start > end}>Download PDF</button>
+        <button className="button button-primary" disabled={busy || isPreview || !start || !end || start > end}>Generate PDF</button>
       </div>
     </form>
     {isPreview && <p>PDF downloads are available in the connected app.</p>}
     {busy && <p role="status">Preparing PDF…</p>}
     {error && <p role="alert">{error}</p>}
     {links && <div className="memory-actions">
-      {links.preview_url && <a href={links.preview_url} target="_blank" rel="noreferrer">Preview PDF</a>}
-      <a href={links.download_url}>Download PDF</a>
+      {links.preview_url && <a className="button button-primary" href={links.preview_url} target="_blank" rel="noreferrer">Preview PDF</a>}
+      <a className="button button-secondary" href={links.download_url} download>Download PDF</a>
     </div>}
     <section className="journal-export-history" aria-label="Saved PDFs">
       <h2>Saved PDFs</h2>
@@ -166,7 +161,7 @@ export function JournalPageBooks() {
         ? <p>Saved PDFs are available in the connected app.</p>
         : (loadingBooks || loadingHistory) && <p role="status">Loading saved PDFs…</p>}
       {!isPreview && !loadingBooks && !loadingHistory && !historyError && history.length === 0 &&
-        <p>{books.length ? "No PDFs saved for this collection yet." : "No saved PDFs yet. Download a book to add it here."}</p>}
+        <p>{books.length ? "No PDFs saved for this collection yet." : "No saved PDFs yet. Generate a PDF to add it here."}</p>}
       {!isPreview && books.length > 0 && <>
         <label>Collection <select disabled={busy} value={historyBook} onChange={e => { setHistoryBook(e.target.value); setLinks(null); }}>
           {books.map(book => <option key={book.id} value={book.id}>{book.title}</option>)}
@@ -175,7 +170,7 @@ export function JournalPageBooks() {
         {history.map(item => <div className="memory-actions" key={item.revision}>
           <button className="button button-secondary" disabled={busy || loadingHistory || item.status === "failed"} onClick={() => {
             setBusy(true); setError(""); setLinks(null);
-            setSelection({ bookId: historyBook, revision: item.revision, downloadWhenReady: false });
+            setSelection({ bookId: historyBook, revision: item.revision });
           }}>Open PDF revision {item.revision} ({item.status})</button>
           {item.status === "complete" && <button type="button" className="button button-secondary" disabled={busy || loadingHistory}
             aria-label={`Delete PDF revision ${item.revision}`} onClick={() => void deletePdf(item.revision)}>Delete PDF</button>}

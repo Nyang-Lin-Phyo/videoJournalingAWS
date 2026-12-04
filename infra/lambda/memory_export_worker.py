@@ -608,10 +608,27 @@ def render_html(book, image_urls, writing_heights=None):
     return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body class="' + theme_class + '">' + body + '</body></html>'
 
 
-def highlighted_text_html(text, highlight):
-    if not isinstance(highlight, str) or not highlight or highlight not in text:
+def highlighted_text_html(text, highlight, highlight_start=None, highlight_end=None):
+    if not isinstance(highlight, str) or not highlight:
         return html.escape(text)
-    return f'<mark>{html.escape(highlight)}</mark>'.join(html.escape(piece) for piece in text.split(highlight))
+    integral_offsets = all(isinstance(value, (int, Decimal)) and not isinstance(value, bool) and int(value) == value
+                           for value in (highlight_start, highlight_end))
+    if integral_offsets:
+        highlight_start, highlight_end = int(highlight_start), int(highlight_end)
+        try:
+            encoded = text.encode('utf-16-le')
+            selected = encoded[highlight_start * 2:highlight_end * 2].decode('utf-16-le')
+            if highlight_start >= 0 and highlight_end > highlight_start and selected == highlight:
+                start, end = highlight_start, highlight_end
+                prefix = encoded[:start * 2].decode('utf-16-le')
+                suffix = encoded[end * 2:].decode('utf-16-le')
+                return html.escape(prefix) + f'<mark>{html.escape(highlight)}</mark>' + html.escape(suffix)
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    first = text.find(highlight)
+    if first < 0:
+        return html.escape(text)
+    return html.escape(text[:first]) + f'<mark>{html.escape(highlight)}</mark>' + html.escape(text[first + len(highlight):])
 
 
 def render_journal_pages_html(book, pages, image_urls):
@@ -676,14 +693,15 @@ def render_journal_pages_html(book, pages, image_urls):
         block_html = []
         seen_source_ids = set()
         source_titles = {source.get('id'): source.get('title', 'Recording') for source in page.get('sources', []) if isinstance(source, dict)}
-        for block in page['blocks']:
+        for block_index, block in enumerate(page['blocks']):
             if not isinstance(block, dict) or block.get('width') not in ('full', 'wide', 'half'):
                 raise ValueError('A page block or width is invalid')
             source_id = block.get('sourceJournalId') if block.get('source') else None
+            source_heading = ''
             if source_id and source_id not in seen_source_ids:
                 seen_source_ids.add(source_id)
                 source_title = html.escape(str(source_titles.get(source_id, 'Recording')))
-                block_html.append(f'<h2 class="journal-source-heading">{source_title}</h2>')
+                source_heading = f'<div class="journal-source-heading">{source_title}</div>'
             block_class = f'page-block width-{block["width"]}'
             try:
                 x, y, rotation = int(block.get('x', 0)), int(block.get('y', 0)), int(block.get('rotation', 0))
@@ -703,8 +721,9 @@ def render_journal_pages_html(book, pages, image_urls):
             if layer is not None and (isinstance(layer, bool) or not isinstance(layer, (int, Decimal)) or int(layer) != layer or not 1 <= layer <= 500):
                 raise ValueError('A page layer is invalid')
             # Layers do not change source order, only the drawing order when blocks overlap.
-            z_index = 600 - (layer if layer is not None else len(page['blocks']))
-            layout_style = f'position:relative;z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg)' + (f';width:{width_percent}%' if width_percent is not None else '') + (f';min-height:{height_mm}mm' if height_mm is not None else '')
+            z_index = 600 - (layer if layer is not None else block_index + 1)
+            default_width = {'full': 100, 'wide': 75, 'half': 50}[block['width']]
+            layout_style = f'position:relative;z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg);width:{width_percent or default_width}%' + (f';min-height:{height_mm}mm' if height_mm is not None else '')
             if block.get('kind') == 'text':
                 text = block.get('text')
                 if not isinstance(text, str):
@@ -719,7 +738,7 @@ def render_journal_pages_html(book, pages, image_urls):
                     raise ValueError('A selected sentence no longer matches its page block')
                 if block.get('style') == 'note':
                     block_class += ' block-note'
-                block_html.append(f'<div class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{highlighted_text_html(text, highlight)}</div>')
+                block_html.append(f'<div class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{source_heading}{highlighted_text_html(text, highlight, block.get("highlightStart"), block.get("highlightEnd"))}</div>')
                 if include_highlights and highlight:
                     highlight_items.append(f'<li class="sentence-highlight"><blockquote>{html.escape(highlight)}</blockquote>{reference}</li>')
             elif block.get('kind') == 'image':
@@ -730,7 +749,7 @@ def render_journal_pages_html(book, pages, image_urls):
                 caption = html.escape(str(block.get('caption', '')))
                 highlighted = ' image-highlight' if show_highlights and block.get('highlight') is True else ''
                 caption_html = f'<figcaption>{caption}</figcaption>' if caption else ''
-                block_html.append(f'<figure class="{block_class} block-image{highlighted}" style="{layout_style}"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
+                block_html.append(f'<figure class="{block_class} block-image{highlighted}" style="{layout_style}">{source_heading}<img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
                 if include_highlights and block.get('highlight') is True:
                     highlight_items.append(f'<li class="photo-highlight"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}{reference}</li>')
             else:
@@ -769,7 +788,9 @@ def render_journal_pages_html(book, pages, image_urls):
       .journal-page-blocks {{ font-size:0; line-height:normal }}
       .journal-source-heading {{ clear:both; margin:7mm 0 2mm; color:var(--accent,{accent}); font-family:{heading_font}; font-size:12pt; font-weight:normal }}
       .page-block {{ display:block; min-width:0; margin:0 0 6mm; color:{ink}; font-size:12pt; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; orphans:2; widows:2 }}
+      .journal-day-page .page-block {{ box-sizing:border-box; padding:2.65mm; line-height:1.65 }}
       .width-full {{ width:100% }} .width-wide {{ width:74% }} .width-half {{ width:49% }}
+      .journal-day-page .width-full {{ width:100% }} .journal-day-page .width-wide {{ width:75% }} .journal-day-page .width-half {{ width:50% }}
       .block-note {{ padding:4mm 5mm; background:var(--noteBackground,{note_background}); border-left:1.2mm solid var(--noteBorder,{note_border}); color:#5e5149; font-style:italic }}
       .block-image {{ white-space:normal; text-align:center; break-inside:avoid; page-break-inside:avoid; padding:2mm; border:1px solid var(--photoBorder,{photo_border}) }}
       .block-image img {{ display:block; width:100%; max-width:100%; max-height:155mm; object-fit:contain; margin:0 auto }}

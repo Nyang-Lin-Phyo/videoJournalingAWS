@@ -801,8 +801,6 @@
 .journal-photo-pending { min-height: 140px; display: grid; place-items: center; background: #f0ebe3; color: #77685d; }
 .journal-block-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
 .journal-block-tools button, .journal-block-tools select { font-size: .76rem; }
-.journal-highlight-chip { color: #715530; background: #f7ebc6; padding: 7px 10px; }
-.journal-highlight-chip mark { background: #f1d976; color: #43332e; padding: 1px 3px; }
 .journal-a4-preview.is-page-highlight { outline: 3px solid #d8b85e; outline-offset: 3px; }
 .journal-page-block figure.is-photo-highlight { outline: 3px solid #d8b85e; outline-offset: 4px; }
 .journal-add-paragraph { margin-top: 18px; }

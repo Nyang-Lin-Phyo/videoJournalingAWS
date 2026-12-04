@@ -180,7 +180,7 @@ describe("journal pages", () => {
     expect(within(reopened).getAllByRole("textbox", { name: /Name layer/ })[0]).toHaveValue("Lower note");
   });
 
-  it("shows the date range and download controls in local preview", () => {
+  it("shows the date range and PDF generation controls in local preview", () => {
     render(<CloudPreviewApp onboarded />);
     fireEvent.click(screen.getByRole("button", { name: "Journal history" }));
     expect(screen.queryByRole("button", { name: "Export PDF" })).not.toBeInTheDocument();
@@ -189,10 +189,40 @@ describe("journal pages", () => {
     fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-10-26" } });
     expect(screen.getByLabelText("Start date")).toHaveValue("2026-10-24");
     expect(screen.getByLabelText("End date")).toHaveValue("2026-10-26");
-    expect(screen.getByRole("button", { name: "Download PDF" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Generate PDF" })).toBeDisabled();
     expect(screen.queryByLabelText("Print template")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Previous books" })).not.toBeInTheDocument();
     const history = screen.getByRole("region", { name: "Saved PDFs" });
     expect(within(history).getByText("Saved PDFs are available in the connected app.")).toBeVisible();
+  });
+
+  it("renders text highlights inline in yellow and clears them from the selected block controls", async () => {
+    render(<CloudPreviewApp onboarded />);
+    const canvas = await openWalkDay();
+    fireEvent.click(within(canvas).getByRole("button", { name: /Add text box/ }));
+    const note = within(canvas).getByRole("textbox", { name: "Added text 2" }) as HTMLTextAreaElement;
+    fireEvent.change(note, { target: { value: "echo echo" } });
+    note.setSelectionRange(5, 9);
+    fireEvent.select(note);
+
+    const inspector = screen.getByRole("complementary", { name: "Selected box properties" });
+    fireEvent.click(within(inspector).getByRole("button", { name: "Highlight selection" }));
+    const mark = within(canvas).getByText("echo", { selector: "mark" });
+    expect(mark).toBeVisible();
+    expect(mark).toHaveAttribute("style", expect.stringContaining("rgb(241, 217, 118)"));
+    expect(within(canvas).queryByText(/Highlighted:/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save page" }));
+    expect(await screen.findByText("Page saved.")).toBeVisible();
+    fireEvent.click(screen.getAllByRole("button", { name: /Journal history/ })[1]);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit day" }));
+    const reopened = await screen.findByRole("article", { name: "Journal page design canvas" });
+    const reopenedMark = within(reopened).getByText("echo", { selector: "mark" });
+    expect(reopenedMark.previousSibling?.textContent).toBe("echo ");
+    fireEvent.click(within(reopened).getByRole("group", { name: "Added text box 2" }));
+    const reopenedInspector = screen.getByRole("complementary", { name: "Selected box properties" });
+
+    fireEvent.click(within(reopenedInspector).getByRole("button", { name: "Clear highlight" }));
+    expect(within(reopened).queryByText("echo", { selector: "mark" })).not.toBeInTheDocument();
   });
 });
