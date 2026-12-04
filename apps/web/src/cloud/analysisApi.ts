@@ -322,6 +322,7 @@ export async function saveProfile(token: string, update: ProfileUpdate): Promise
 
 export type AccountDeletionProgress = {
   complete: boolean;
+  accepted?: boolean;
   message?: string;
   retry_after_seconds?: number;
 };
@@ -334,7 +335,7 @@ export async function deleteAccount(token: string, email: string): Promise<Accou
     cache: "no-store",
   });
   if (response.status === 204) return { complete: true };
-  let payload: { error?: string; message?: string; retry_after_seconds?: number } = {};
+  let payload: { error?: string; message?: string; retry_after_seconds?: number; accepted?: boolean } = {};
   try {
     payload = await response.json() as typeof payload;
   } catch {
@@ -343,6 +344,7 @@ export async function deleteAccount(token: string, email: string): Promise<Accou
   if (response.status === 202 && payload.message) {
     return {
       complete: false,
+      accepted: payload.accepted === true,
       message: payload.message,
       retry_after_seconds: payload.retry_after_seconds,
     };

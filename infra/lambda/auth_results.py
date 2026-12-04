@@ -45,6 +45,9 @@ MEMORY_RENDERER_ARN = os.environ.get('MEMORY_RENDERER_ARN', '')
 GEMINI_SECRET_ARN = os.environ.get('GEMINI_SECRET_ARN', '')
 GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 lambda_client = boto3.client('lambda')
+sqs_client = boto3.client('sqs')
+ACCOUNT_DELETE_QUEUE_URL = os.environ.get('ACCOUNT_DELETE_QUEUE_URL', '')
+ACCOUNT_DELETE_QUEUE_ARN = os.environ.get('ACCOUNT_DELETE_QUEUE_ARN', '')
 secrets = boto3.client('secretsmanager')
 
 _MEMORY_TEMPLATE_CATALOG = None
@@ -76,7 +79,7 @@ STREAK_KEY_PREFIX = 'streak#'
 STREAK_FREEZE_COST = 7
 ACCOUNT_MARKER_CLEANUP_FIELDS = (
     'cleanupPhase', 'deleteNotBefore', 'cognitoUsername',
-    'journalCursor', 'memoryCursor', 'exportsCursor', 'photosCursor', 'uploadsCursor', 'transcriptsCursor',
+    'journalCursor', 'memoryCursor', 'exportsCursor', 'photosCursor', 'uploadsCursor', 'transcriptsCursor', 'cleanupLeaseUntil',
 )
 
 
@@ -2131,6 +2134,82 @@ def pending_account_delete(message, retry_after=1):
     })
 
 
+
+# Durable SQS continuation for account deletion. The HTTP request only queues work;
+# data removal remains owner-scoped and waits for outstanding signed uploads.
+def enqueue_account_cleanup(owner, delay_seconds=0):
+    if not ACCOUNT_DELETE_QUEUE_URL or not SUB_RE.fullmatch(owner):
+        raise RuntimeError('Account deletion queue is not configured')
+    sqs_client.send_message(
+        QueueUrl=ACCOUNT_DELETE_QUEUE_URL,
+        MessageBody=json.dumps({'kind': 'reverie-account-delete-v1', 'owner': owner}),
+        DelaySeconds=min(900, max(0, int(delay_seconds))),
+    )
+
+
+def run_account_cleanup_records(event):
+    records = event.get('Records')
+    if not ACCOUNT_DELETE_QUEUE_URL or not ACCOUNT_DELETE_QUEUE_ARN or not isinstance(records, list):
+        raise RuntimeError('Account deletion worker is not configured')
+    for record in records:
+        if (record.get('eventSource') != 'aws:sqs' or
+                record.get('eventSourceARN') != ACCOUNT_DELETE_QUEUE_ARN):
+            raise RuntimeError('Unexpected account deletion event source')
+        try:
+            payload = json.loads(record['body'])
+            owner = payload.get('owner')
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise RuntimeError('Invalid account deletion job') from None
+        if (not isinstance(payload, dict) or
+                payload.get('kind') != 'reverie-account-delete-v1' or
+                not isinstance(owner, str) or not SUB_RE.fullmatch(owner)):
+            raise RuntimeError('Invalid account deletion job')
+        marker = account_marker(owner)
+        if not marker or marker.get('accountStatus') == 'deleted':
+            continue  # A stale duplicate may arrive after completion.
+        if marker.get('accountStatus') != 'deleting':
+            raise RuntimeError('Unexpected account marker status')
+        now = int(time.time())
+        lease = now + 180
+        try:
+            table.update_item(
+                Key={'uploadId': account_marker_key(owner)},
+                UpdateExpression='SET #lease = :lease',
+                ConditionExpression='#status = :deleting AND (attribute_not_exists(#lease) OR #lease <= :now)',
+                ExpressionAttributeNames={'#lease': 'cleanupLeaseUntil', '#status': 'accountStatus'},
+                ExpressionAttributeValues={':lease': lease, ':deleting': 'deleting', ':now': now},
+            )
+        except ClientError as exc:
+            if exc.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+                # Another worker owns this marker and will enqueue its successor.
+                continue
+            raise
+        try:
+            # The marker already exists. The internal event never chooses an account
+            # by email or forges a client JWT; only the trusted SQS queue can call it.
+            result = handle_account_delete({'body': '{"email":"internal@invalid.example"}'}, owner)
+            code = result['statusCode']
+            if code == 202:
+                body = json.loads(result['body'])
+                enqueue_account_cleanup(owner, body.get('retry_after_seconds', 1))
+            elif code != 204:
+                raise RuntimeError(f'Account cleanup step failed (HTTP {code})')
+        finally:
+            # A completed job removes this field along with the marker's cursors.
+            # Do not release a lease owned by a later invocation.
+            try:
+                table.update_item(
+                    Key={'uploadId': account_marker_key(owner)},
+                    UpdateExpression='REMOVE #lease',
+                    ConditionExpression='#status = :deleting AND #lease = :lease',
+                    ExpressionAttributeNames={'#lease': 'cleanupLeaseUntil', '#status': 'accountStatus'},
+                    ExpressionAttributeValues={':lease': lease, ':deleting': 'deleting'},
+                )
+            except ClientError as exc:
+                if exc.response.get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
+                    raise
+    return {'batchItemFailures': []}
+
 def lock_account_journal(row, owner, now):
     upload_id = row['uploadId']
     status = row.get('status', 'awaiting_upload')
@@ -2244,6 +2323,15 @@ def handle_account_delete(event, owner):
             return respond(503, {'error': 'Unable to start account deletion. Please retry.'})
 
     now = int(time.time())
+    if ACCOUNT_DELETE_QUEUE_URL and event.get('routeKey') == 'DELETE /account':
+        try:
+            enqueue_account_cleanup(owner, int(marker.get('deleteNotBefore', 0)) - now)
+        except (BotoCoreError, ClientError, RuntimeError):
+            return respond(503, {'error': 'Unable to schedule account deletion. Please retry.'})
+        return respond(202, {
+            'accepted': True,
+            'message': 'Account deletion has started. You can safely leave this page.',
+        })
     delete_not_before = int(marker.get('deleteNotBefore', 0))
     if delete_not_before > now:
         return pending_account_delete(
@@ -2427,6 +2515,8 @@ def handle_delete(upload_id, owner):
 
 
 def handler(event, context):
+    if 'Records' in event:
+        return run_account_cleanup_records(event)
     owner = subject(event)
     if not owner:
         return respond(401, {'error': 'Unauthorized'})

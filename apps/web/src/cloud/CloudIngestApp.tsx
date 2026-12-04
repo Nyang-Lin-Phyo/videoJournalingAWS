@@ -146,7 +146,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
     setDeleteProgress("Starting account deletion…");
     try {
       let progress = await services.deleteAccount(accessToken, accountEmail ?? "preview@example.invalid");
-      while (!progress.complete) {
+      while (!progress.complete && !progress.accepted) {
         setDeleteProgress(progress.message ?? "Removing your account data…");
         await new Promise(resolve => window.setTimeout(
           resolve,
@@ -395,7 +395,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
             <h2 id="delete-account-title">Delete your account?</h2>
             <p id="delete-account-description">
               This permanently deletes your account, journals, recordings, transcripts, and reflections. This cannot be undone.
-              {isPreview ? " In this local preview, only fictional preview data is cleared." : " Keep this page open while deletion waits for active uploads or journals. If interrupted, sign in again and retry from Settings."}
+              {isPreview ? " In this local preview, only fictional preview data is cleared." : " Deletion continues in the background after confirmation. You will be signed out when the request is accepted."}
             </p>
             {!isPreview && (
               <label className="delete-confirm-label" htmlFor="delete-account-confirmation">
