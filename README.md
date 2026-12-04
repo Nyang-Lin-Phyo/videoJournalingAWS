@@ -23,3 +23,5 @@ Reverie is a private video journaling app that helps you capture moments, reflec
 ### Privacy
 
 Journals, videos, and memory books are private and accessible only to their authenticated owner.
+
+*A little space for yourself.*
