@@ -23,7 +23,7 @@ const VIEW_TITLES: Record<CloudView, string> = {
 type CloudIngestAppProps = {
   accountEmail?: string;
   onSignOut?: () => Promise<void>;
-  onAccountDeleted?: () => Promise<void>;
+  onAccountDeleted?: (complete: boolean) => Promise<void>;
 };
 
 function localDayKey(instant: string, timezone: string) {
@@ -162,7 +162,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
       setProfile(null);
       setOnboardingOpen(false);
       setProfileReloadKey(value => value + 1);
-      if (!isPreview) await onAccountDeleted?.();
+      if (!isPreview) await onAccountDeleted?.(progress.complete);
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : "Unable to delete your account. Please retry.");
       setDeleteProgress("");
@@ -395,7 +395,7 @@ export function CloudIngestApp({ accountEmail, onSignOut, onAccountDeleted }: Cl
             <h2 id="delete-account-title">Delete your account?</h2>
             <p id="delete-account-description">
               This permanently deletes your account, journals, recordings, transcripts, and reflections. This cannot be undone.
-              {isPreview ? " In this local preview, only fictional preview data is cleared." : " Deletion continues in the background after confirmation. You will be signed out when the request is accepted."}
+              {isPreview ? " In this local preview, only fictional preview data is cleared." : " Deletion continues in the background after confirmation. Your account will be disabled and you will be signed out when the request is accepted."}
             </p>
             {!isPreview && (
               <label className="delete-confirm-label" htmlFor="delete-account-confirmation">

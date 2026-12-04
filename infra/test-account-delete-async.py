@@ -44,20 +44,24 @@ api.cognito=fake.FakeCognito(owner)
 api.users_table=None
 
 # First HTTP DELETE returns immediately, no destructive work; it persists marker
-# and queues continuation after the upload-URL safety window.
+# and queues continuation immediately; the worker waits for the safety window.
 response=api.handler(fake.event(),None)
 assert response['statusCode']==202,response
 assert json.loads(response['body'])['accepted'] is True
 assert api.table.rows[f'account#{owner}']['accountStatus']=='deleting'
 assert not api.s3.deleted and not api.cognito.deleted
+assert api.cognito.disabled
 call=api.sqs_client.send_message.call_args.kwargs
-assert call['DelaySeconds']==api.ACCOUNT_UPLOAD_EXPIRY_SECONDS
+assert call['DelaySeconds']==0
 assert json.loads(call['MessageBody'])=={'kind':'reverie-account-delete-v1','owner':owner}
 assert api.handler({**fake.event(),'routeKey':'GET /journals'},None)['statusCode']==409
 print('PASS immediate acceptance and blocked private data')
 
 sqs_event={'Records':[{'eventSource':'aws:sqs','eventSourceARN':api.ACCOUNT_DELETE_QUEUE_ARN,
  'body':json.dumps({'kind':'reverie-account-delete-v1','owner':owner})}]}
+api.handler(sqs_event,None)
+assert not api.s3.deleted and not api.cognito.deleted
+assert api.sqs_client.send_message.call_args.kwargs['DelaySeconds'] > 0
 with patch.object(api.time,'time',return_value=api.table.rows[f'account#{owner}']['deleteNotBefore']+1):
     for n in range(24):
         api.handler(sqs_event,None)
@@ -90,10 +94,36 @@ api.sqs_client.send_message.side_effect=ClientError({'Error':{'Code':'AccessDeni
 response=api.handler(fake.event(),None)
 assert response['statusCode']==503
 assert api.table.rows[f'account#{owner}']['accountStatus']=='deleting'
+assert not api.cognito.disabled
 api.sqs_client.send_message.side_effect=None
 response=api.handler(fake.event(),None)
 assert response['statusCode']==202
 assert json.loads(response['body'])['accepted'] is True
 print('PASS failed queue write stays retryable')
+
+assert api.cognito.disabled
+
+# If Cognito is temporarily unavailable after enqueue, the worker retries the
+# account lock without requiring the deleted user's browser session.
+api.table=LeaseFakeTable([])
+api.cognito=fake.FakeCognito(owner)
+api.sqs_client=Mock()
+with patch.object(api.cognito, 'admin_disable_user', side_effect=ClientError({'Error': {'Code': 'AccessDeniedException', 'Message': 'Denied'}}, 'AdminDisableUser')):
+    response=api.handler(fake.event(),None)
+    assert response['statusCode']==503
+    assert api.sqs_client.send_message.call_count==1
+    assert not api.cognito.disabled
+api.handler(sqs_event,None)
+assert api.cognito.disabled
+print('PASS background worker retries failed Cognito disable')
+
+# A different subject reusing the old federated username is never disabled
+# or deleted by a stale job.
+api.table=LeaseFakeTable([{'uploadId':f'account#{owner}', 'accountStatus':'deleting', 'cleanupPhase':'cognito_delete', 'deleteNotBefore':0, 'cognitoUsername':'Google_123'}])
+api.cognito=fake.FakeCognito('new-subject')
+api.handler(sqs_event,None)
+assert not api.cognito.disabled and not api.cognito.deleted
+assert api.table.rows[f'account#{owner}']['accountStatus']=='deleted'
+print('PASS stale cleanup does not disable or delete a replacement identity')
 
 print('ALL ACCOUNT DELETE ASYNC TESTS PASSED')

@@ -2135,8 +2135,26 @@ def pending_account_delete(message, retry_after=1):
 
 
 
-# Durable SQS continuation for account deletion. The HTTP request only queues work;
-# data removal remains owner-scoped and waits for outstanding signed uploads.
+def lock_cognito_for_deletion(owner, marker):
+    # The stored username can be reused by a later federated signup. Never
+    # disable or delete a different Cognito subject on a stale retry.
+    username = marker['cognitoUsername']
+    try:
+        user = cognito.admin_get_user(UserPoolId=USER_POOL_ID, Username=username)
+        attrs = {item['Name']: item['Value'] for item in user.get('UserAttributes', [])}
+        if user.get('Username') != username or attrs.get('sub') != owner:
+            return False
+        if user.get('Enabled', True):
+            cognito.admin_disable_user(UserPoolId=USER_POOL_ID, Username=username)
+        return True
+    except ClientError as exc:
+        if exc.response['Error']['Code'] == 'UserNotFoundException':
+            return False
+        raise
+
+
+# Durable SQS continuation for account deletion. Data removal remains
+# owner-scoped and waits for outstanding signed uploads.
 def enqueue_account_cleanup(owner, delay_seconds=0):
     if not ACCOUNT_DELETE_QUEUE_URL or not SUB_RE.fullmatch(owner):
         raise RuntimeError('Account deletion queue is not configured')
@@ -2187,6 +2205,9 @@ def run_account_cleanup_records(event):
         try:
             # The marker already exists. The internal event never chooses an account
             # by email or forges a client JWT; only the trusted SQS queue can call it.
+            # Also lock on worker retries and recovery jobs, even if the HTTP
+            # invocation stopped after enqueueing but before disabling Cognito.
+            lock_cognito_for_deletion(owner, marker)
             result = handle_account_delete({'body': '{"email":"internal@invalid.example"}'}, owner)
             code = result['statusCode']
             if code == 202:
@@ -2325,12 +2346,18 @@ def handle_account_delete(event, owner):
     now = int(time.time())
     if ACCOUNT_DELETE_QUEUE_URL and event.get('routeKey') == 'DELETE /account':
         try:
-            enqueue_account_cleanup(owner, int(marker.get('deleteNotBefore', 0)) - now)
+            # Queue first so a disabled user never needs to authenticate again
+            # to keep cleanup moving. The worker enforces deleteNotBefore.
+            enqueue_account_cleanup(owner)
         except (BotoCoreError, ClientError, RuntimeError):
             return respond(503, {'error': 'Unable to schedule account deletion. Please retry.'})
+        try:
+            lock_cognito_for_deletion(owner, marker)
+        except (BotoCoreError, ClientError, RuntimeError):
+            return respond(503, {'error': 'Deletion is queued, but account lock could not be confirmed. Background cleanup will retry.'})
         return respond(202, {
             'accepted': True,
-            'message': 'Account deletion has started. You can safely leave this page.',
+            'message': 'Your account is disabled and deletion has started. You can safely leave this page.',
         })
     delete_not_before = int(marker.get('deleteNotBefore', 0))
     if delete_not_before > now:
@@ -2445,7 +2472,8 @@ def handle_account_delete(event, owner):
             return pending_account_delete('Finishing account deletion.')
 
         if phase == 'cognito_delete':
-            cognito.admin_delete_user(UserPoolId=USER_POOL_ID, Username=marker['cognitoUsername'])
+            if lock_cognito_for_deletion(owner, marker):
+                cognito.admin_delete_user(UserPoolId=USER_POOL_ID, Username=marker['cognitoUsername'])
             update_account_marker(
                 owner,
                 {'accountStatus': 'deleted'},

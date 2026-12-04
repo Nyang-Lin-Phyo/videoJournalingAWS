@@ -108,6 +108,7 @@ class FakeCognito:
     def __init__(self, owner):
         self.owner = owner
         self.deleted = False
+        self.disabled = False
 
     def list_users(self, UserPoolId, Filter, Limit):
         assert Filter == f'sub = "{self.owner}"'
@@ -118,18 +119,23 @@ class FakeCognito:
         }]}
 
     def admin_get_user(self, UserPoolId, Username):
-        if Username != 'Google_123':
+        if Username != 'Google_123' or self.deleted:
             raise ClientError(
                 {'Error': {'Code': 'UserNotFoundException', 'Message': 'Not found'}},
                 'AdminGetUser',
             )
         return {
             'Username': 'Google_123',
+            'Enabled': not self.disabled,
             'UserAttributes': [
                 {'Name': 'sub', 'Value': self.owner},
                 {'Name': 'email', 'Value': 'journal@example.com'},
             ],
         }
+
+    def admin_disable_user(self, UserPoolId, Username):
+        assert Username == 'Google_123'
+        self.disabled = True
 
     def admin_delete_user(self, UserPoolId, Username):
         assert Username == 'Google_123'

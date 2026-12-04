@@ -1,8 +1,32 @@
 import { AuthProvider, useAuth } from "react-oidc-context";
 import type { AuthProviderProps } from "react-oidc-context";
 import { CloudIngestApp } from "./CloudIngestApp";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LoginPage } from "./LoginPage";
+import { AccountDeletionPage } from "./AccountDeletionPage";
+
+const deletionKey = "reverie.accountDeletionNotice";
+type DeletionNotice = "pending" | "complete";
+function readDeletionNotice(): DeletionNotice | null {
+  try {
+    const value = sessionStorage.getItem(deletionKey);
+    return value === "pending" || value === "complete" ? value : null;
+  } catch { return null; }
+}
+
+// Cognito returns invalid_request / "User is not enabled" for disabled users.
+// In reverie, account disabling is part of the deletion workflow.
+function isDisabledAccountError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const details = error as { error_description?: unknown; message?: unknown };
+  return [details.error_description, details.message].some(value =>
+    typeof value === "string" && /(?:^|:\s*)user is not enabled[.!]?\s*$/i.test(value.trim())
+  );
+}
+
+function saveDeletionNotice(notice: DeletionNotice) {
+  try { sessionStorage.setItem(deletionKey, notice); } catch { /* state still protects this view */ }
+}
 
 const region = import.meta.env.VITE_COGNITO_REGION as string | undefined;
 const poolId = import.meta.env.VITE_COGNITO_USER_POOL_ID as string | undefined;
@@ -14,6 +38,34 @@ export function AuthenticatedCloud() {
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [signInError, setSignInError] = useState(false);
   const signInPending = useRef(false);
+  const [deletionNotice, setDeletionNotice] = useState(readDeletionNotice);
+  const [leavingDeletion, setLeavingDeletion] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
+  useEffect(() => {
+    if (auth.isAuthenticated || !isDisabledAccountError(auth.error)) return;
+    setDeletionNotice("pending");
+    saveDeletionNotice("pending");
+  }, [auth.error, auth.isAuthenticated]);
+
+  async function accountDeleted(complete: boolean) {
+    const notice = complete ? "complete" : "pending";
+    setDeletionNotice(notice);
+    saveDeletionNotice(notice);
+    try { await auth.removeUser(); } catch { /* keep the workspace hidden; retry on exit */ }
+  }
+  async function leaveDeletionPage() {
+    setLeavingDeletion(true);
+    setLogoutError(false);
+    try {
+      await auth.removeUser();
+      try { sessionStorage.removeItem(deletionKey); } catch { /* storage may be unavailable */ }
+      if (cognitoDomain && clientId) {
+        const callback = encodeURIComponent(window.location.origin + "/");
+        window.location.assign(`${cognitoDomain}/logout?client_id=${encodeURIComponent(clientId)}&logout_uri=${callback}`);
+      } else { setDeletionNotice(null); }
+    } catch { setLogoutError(true); }
+    finally { setLeavingDeletion(false); }
+  }
   async function signIn() {
     if (signInPending.current) return;
     signInPending.current = true;
@@ -21,12 +73,21 @@ export function AuthenticatedCloud() {
     setSignInError(false);
     try {
       await auth.signinRedirect({ extraQueryParams: { identity_provider: "Google" } });
-    } catch {
-      setSignInError(true);
+    } catch (error) {
+      if (isDisabledAccountError(error)) {
+        setDeletionNotice("pending");
+        saveDeletionNotice("pending");
+      } else {
+        setSignInError(true);
+      }
     } finally {
       signInPending.current = false;
       setIsRedirecting(false);
     }
+  }
+  if (deletionNotice) {
+    return <AccountDeletionPage complete={deletionNotice === "complete"}
+      onReturn={() => void leaveDeletionPage()} busy={leavingDeletion} error={logoutError} />;
   }
   if (auth.isLoading || auth.activeNavigator || !auth.isAuthenticated) {
     return <LoginPage onSignIn={() => void signIn()}
@@ -45,7 +106,7 @@ export function AuthenticatedCloud() {
     key={auth.user?.profile.sub ?? "anonymous"}
     accountEmail={auth.user?.profile.email}
     onSignOut={signOut}
-    onAccountDeleted={signOut}
+    onAccountDeleted={accountDeleted}
   />;
 }
 
