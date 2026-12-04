@@ -61,7 +61,6 @@ export function LoginPage({ onSignIn, isLoading = false, error, disabled = false
             <div><Icon name="book" /><span>Revisit your words<small>Read the transcript of your day.</small></span></div>
             <div><Icon name="spark" /><span>Find room to reflect<small>Explore the themes in your entries.</small></span></div>
           </div>
-          <p className="login-preview-note"><Icon name="info" size={16} /><span>Early preview · Please use fictional recordings while backend authorization testing is in progress.</span></p>
         </section>
       </main>
       <footer className="login-footer"><span>Made for the moments in between.</span><span>YOUR WORDS. YOUR PACE.</span></footer>

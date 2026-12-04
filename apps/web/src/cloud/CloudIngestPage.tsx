@@ -426,7 +426,7 @@ export function CloudIngestPage({
 
                 <span>
                   {stage === "signing"
-                    ? "Requesting temporary S3 upload form"
+                    ? "Preparing your private upload…"
                     : `${progress}% uploaded`}
                 </span>
               </div>
@@ -469,10 +469,9 @@ export function CloudIngestPage({
               <li>
                 <span>2</span>
                 <div>
-                  <strong>Get signed upload fields</strong>
+                  <strong>Save your recording privately</strong>
                   <p>
-                    Your video is saved using a temporary
-                    private upload link.
+                    Your recording is uploaded to your private notebook.
                   </p>
                 </div>
               </li>
@@ -480,10 +479,9 @@ export function CloudIngestPage({
               <li>
                 <span>3</span>
                 <div>
-                  <strong>Save your video</strong>
+                  <strong>Revisit your moment</strong>
                   <p>
-                    Your video is stored privately.
-                    A reflection is prepared for you.
+                    Your transcript and reflection will be ready in your journal.
                   </p>
                 </div>
               </li>

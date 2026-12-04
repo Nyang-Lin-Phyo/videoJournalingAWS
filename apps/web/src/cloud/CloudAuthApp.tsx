@@ -113,7 +113,7 @@ export function AuthenticatedCloud() {
 export function CloudAuthApp() {
   if (!region || !poolId || !clientId || !cognitoDomain) {
     return <LoginPage onSignIn={() => {}} disabled
-      error="Sign-in isn’t available right now. Missing VITE_COGNITO_* configuration. Please contact the app maintainer." />;
+      error="Sign-in isn’t available right now. Please try again later." />;
   }
   const oidcConfig: AuthProviderProps = {
     authority: `https://cognito-idp.${region}.amazonaws.com/${poolId}`,

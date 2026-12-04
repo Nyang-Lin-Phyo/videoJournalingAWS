@@ -27,6 +27,12 @@ beforeEach(() => {
 });
 
 describe("login home page", () => {
+  it("shows the finished login page without the early preview warning", () => {
+    render(<AuthenticatedCloud />);
+    expect(screen.getByRole("heading", { name: "Your story starts here." })).toBeVisible();
+    expect(screen.queryByText(/early preview|fictional recordings|backend authorization testing/i)).not.toBeInTheDocument();
+  });
+
   it("starts Google sign-in and prevents repeated clicks while redirecting", async () => {
     let finish!: () => void;
     auth.signinRedirect.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
@@ -130,7 +136,8 @@ describe("login home page", () => {
 
   it("explains missing configuration and prevents an unusable sign-in", () => {
     render(<CloudAuthApp />);
-    expect(screen.getByRole("alert")).toHaveTextContent("Missing VITE_COGNITO_* configuration");
+    expect(screen.getByRole("alert")).toHaveTextContent("Sign-in isn’t available right now. Please try again later.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("VITE_COGNITO");
     expect(screen.getByRole("button", { name: "Continue with Google" })).toBeDisabled();
   });
 
