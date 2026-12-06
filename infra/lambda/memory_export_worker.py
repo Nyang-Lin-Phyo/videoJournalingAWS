@@ -732,8 +732,13 @@ def render_journal_pages_html(book, pages, image_urls):
             z_index = 600 - (layer if layer is not None else block_index + 1)
             default_width = {'full': 100, 'wide': 75, 'half': 50}[block['width']]
             top_mm = block.get('topMm')
-            if top_mm is not None and (isinstance(top_mm, bool) or not isinstance(top_mm, int) or not 0 <= top_mm <= 250):
-                raise ValueError('An absolute block position is invalid')
+            if top_mm is not None:
+                # DynamoDB deserializes Number attributes as Decimal.
+                if (isinstance(top_mm, bool) or not isinstance(top_mm, (int, Decimal))
+                        or (isinstance(top_mm, Decimal) and not top_mm.is_finite())
+                        or not 0 <= top_mm <= 250 or top_mm != int(top_mm)):
+                    raise ValueError('An absolute block position is invalid')
+                top_mm = int(top_mm)
             layout_style = f'position:{"absolute" if top_mm is not None else "relative"};z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg);width:{width_percent or default_width}%'
             if top_mm is not None: layout_style += f';top:{top_mm}mm;left:0;transform-origin:center'
             # Older saved blocks were laid out in document flow. For those only,
