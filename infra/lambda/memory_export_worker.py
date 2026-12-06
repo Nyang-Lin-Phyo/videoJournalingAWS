@@ -263,6 +263,10 @@ class PrivateMemoryURLFetcher(URLFetcher):
         super().__init__(allowed_protocols=('data',), fail_on_errors=False)
 
     def fetch(self, url, headers=None):
+        if url.startswith('data:application/x-reverie-font,'):
+            name = url.split(',', 1)[1]
+            path = journal_font_path(name)
+            return URLFetcherResponse(url=url, body=path.read_bytes(), headers={'Content-Type': 'font/ttf'})
         if url == DOT_GUIDE_TILE:
             return URLFetcherResponse(url=url, body=base64.b64decode(url.split(',', 1)[1], validate=True),
                                       headers={'Content-Type': 'image/png'})
@@ -274,6 +278,25 @@ class PrivateMemoryURLFetcher(URLFetcher):
 
 
 safe_fetcher = PrivateMemoryURLFetcher()
+
+JOURNAL_FONTS = ('DejaVuSerif.ttf', 'DejaVuSerif-Bold.ttf', 'DejaVuSerif-Italic.ttf')
+
+
+def journal_font_path(name):
+    if name not in JOURNAL_FONTS:
+        raise ValueError('Unknown journal font')
+    return Path(__file__).with_name('journal-fonts') / name
+
+
+def journal_font_css():
+    # The deployment packages these exact same files in both the web and renderer.
+    # Local HTML-only regression tests can run before fonts are prepared.
+    return ''.join(
+        f'@font-face {{font-family:ReverieJournal;src:url(data:application/x-reverie-font,{name}) format("truetype");font-weight:{weight};font-style:{style};}}'
+        for name, weight, style in zip(JOURNAL_FONTS, (400, 700, 400), ('normal', 'normal', 'italic'))
+        if journal_font_path(name).is_file()
+    )
+
 
 
 def load_source_transcript(owner, journal):
@@ -678,14 +701,23 @@ def render_journal_pages_html(book, pages, image_urls):
             properties += f'--pattern-ink:{colors["accent"]}22;'
         return ' treatment-' + html.escape(style.get('treatment', 'daily-notes'), quote=True), properties
 
-    include_highlights = book.get('includeHighlights') is True
     saved_days_only = book.get('savedDaysOnly') is True
-    show_highlights = include_highlights or saved_days_only
     font_unit = 'px' if saved_days_only else 'pt'
     grouped_days = []
     day_lookup = {}
-    highlight_items = []
+    render_pages = []
     for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get('blocks'), list):
+            raise ValueError('An immutable page snapshot is invalid')
+        if not all(isinstance(block, dict) for block in page['blocks']):
+            raise ValueError('A saved journal page block is invalid')
+        fixed = [block for block in page['blocks'] if block.get('topMm') is not None]
+        flowing = [block for block in page['blocks'] if block.get('topMm') is None]
+        if fixed and flowing:
+            render_pages.extend(({**page, 'blocks': fixed}, {**page, 'blocks': flowing, 'continuation': True}))
+        else:
+            render_pages.append(page)
+    for page in render_pages:
         if not isinstance(page, dict) or not isinstance(page.get('blocks'), list):
             raise ValueError('An immutable page snapshot is invalid')
         try:
@@ -695,9 +727,6 @@ def render_journal_pages_html(book, pages, image_urls):
         display_date = stamp.strftime('%B %d, %Y').replace(' 0', ' ')
         day_key = stamp.date().isoformat()
         title = html.escape(str(page.get('title') or 'Journal entry'))
-        reference = f'<small>{html.escape(display_date)} · {title}</small>'
-        if include_highlights and page.get('highlightPage') is True:
-            highlight_items.append(f'<li class="whole-page-highlight"><strong>{title}</strong>{reference}<p>Selected journal page</p></li>')
         block_html = []
         seen_source_ids = set()
         source_titles = {source.get('id'): source.get('title', 'Recording') for source in page.get('sources', []) if isinstance(source, dict)}
@@ -741,17 +770,13 @@ def render_journal_pages_html(book, pages, image_urls):
                 top_mm = int(top_mm)
             layout_style = f'position:{"absolute" if top_mm is not None else "relative"};z-index:{z_index};transform:translate({x}mm,{y}mm) rotate({rotation}deg);width:{width_percent or default_width}%'
             if top_mm is not None: layout_style += f';top:{top_mm}mm;left:0;transform-origin:center'
-            # Older saved blocks were laid out in document flow. For those only,
-            # preserve the live renderer's measured collision/overflow guard.
-            # CSS transforms are injected in a second layout pass after measurement,
-            # not applied twice. Absolute v9 blocks do not use these anchors.
-            legacy_anchor = ''
-            if saved_days_only and top_mm is None:
-                legacy_anchor = f' id="journal-block-{len(grouped_days)}-{block_index}"'
-                layout_style = f'position:relative;z-index:{z_index};width:{width_percent or default_width}%'
-                if rotation:
-                    overhang = (210 - 2 * margin) * (width_percent or default_width) / 200 * abs(math.sin(math.radians(rotation)))
-                    layout_style += f';margin-top:{overhang:.3f}mm;margin-bottom:{overhang + 16 * 25.4 / 96:.3f}mm'
+            # A single transform rule for fixed and flowing blocks. Flowing content
+            # may paginate, but authored translation/rotation is never erased.
+            anchor = f' id="parity-block-{len(grouped_days)}-{block_index}"'
+            if top_mm is None and saved_days_only and (x or y or rotation):
+                anchor += ' data-authored-transform="true"'
+            if top_mm is not None:
+                anchor += ' data-fixed-block="true"'
             if height_mm is not None: layout_style += f';min-height:{height_mm}mm'
             if block.get('kind') == 'text':
                 text = block.get('text')
@@ -762,31 +787,26 @@ def render_journal_pages_html(book, pages, image_urls):
                         int(font_size) != font_size or not 10 <= int(font_size) <= 32):
                     raise ValueError('A page text size is invalid')
                 font_size = int(font_size)
-                highlight = block.get('highlight') if show_highlights else None
-                if highlight is not None and (not isinstance(highlight, str) or highlight not in text):
-                    raise ValueError('A selected sentence no longer matches its page block')
                 if block.get('style') == 'note':
                     block_class += ' block-note'
-                block_html.append(f'<div{legacy_anchor} class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{source_heading}{highlighted_text_html(text, highlight, block.get("highlightStart"), block.get("highlightEnd"))}</div>')
-                if include_highlights and highlight:
-                    highlight_items.append(f'<li class="sentence-highlight"><blockquote>{html.escape(highlight)}</blockquote>{reference}</li>')
+                text_class = 'source-text' if block.get('source') else 'added-text'
+                body = html.escape(text)
+                block_html.append(f'<div{anchor} class="{block_class} block-text" style="{layout_style};font-size:{font_size}{font_unit}">{source_heading}<p class="{text_class}">{body}</p></div>')
             elif block.get('kind') == 'image':
                 photo_id = block.get('photoId')
                 image = image_urls.get(photo_id)
                 if not image or not image.startswith('data:image/jpeg;base64,'):
                     raise ValueError('A selected page image is unavailable')
                 caption = html.escape(str(block.get('caption', '')))
-                highlighted = ' image-highlight' if show_highlights and block.get('highlight') is True else ''
-                caption_html = f'<figcaption>{caption}</figcaption>' if caption else ''
-                block_html.append(f'<figure{legacy_anchor} class="{block_class} block-image{highlighted}" style="{layout_style}">{source_heading}<img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}</figure>')
-                if include_highlights and block.get('highlight') is True:
-                    highlight_items.append(f'<li class="photo-highlight"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{caption_html}{reference}</li>')
+                # Empty caption geometry is retained; editor placeholder is not printed.
+                layout_caption = f'<figcaption>{caption or "&nbsp;"}</figcaption>'
+                block_html.append(f'<div{anchor} class="{block_class} block-image" style="{layout_style}">{source_heading}<figure class="photo-figure"><img src="{html.escape(image, quote=True)}" alt="{caption or title}">{layout_caption}</figure></div>')
             else:
                 raise ValueError('A page block kind is invalid')
         # An authored canvas is one physical page; never reflow multiple snapshots
         # into a date group, which changes positions and breaks saved geometry.
-        day_group = {'date': display_date, 'records': [], 'highlight': False,
-                     'fixed': bool(page['blocks']) and all(block.get('topMm') is not None for block in page['blocks'])}
+        day_group = {'date': display_date, 'records': [],
+                     'fixed': bool(page['blocks']) and all(block.get('topMm') is not None for block in page['blocks']), 'continuation': page.get('continuation', False)}
         grouped_days.append(day_group)
         day_group['records'].append(
             f'<div class="journal-day-record">' +
@@ -794,102 +814,120 @@ def render_journal_pages_html(book, pages, image_urls):
             f'<div class="journal-page-blocks">{"".join(block_html)}</div>'
             f'</div>'
         )
-        day_group['highlight'] = day_group['highlight'] or (show_highlights and page.get('highlightPage') is True)
     sections = []
     for day_index, day_group in enumerate(grouped_days):
-        page_highlight = ' page-highlight' if day_group['highlight'] else ''
         first_class = ' first-page' if day_index == 0 else ''
         date_label = html.escape(day_group['date'])
         fixed_class = ' fixed-layout' if day_group['fixed'] else ' legacy-layout'
-        sections.append(f'<section class="journal-page journal-day-page{first_class}{page_highlight}{fixed_class}"><header id="journal-heading-{day_index}" class="journal-page-header">'
+        if day_group['continuation']: fixed_class += ' continuation-layout'
+        sections.append(f'<section class="journal-page journal-day-page{first_class}{fixed_class}"><header id="journal-heading-{day_index}" class="journal-page-header">'
                         f'<h1>{date_label}</h1></header>'
                         f'<div class="journal-day-records">{"".join(day_group["records"])}</div></section>')
-    appendix = ''
-    if include_highlights and highlight_items:
-        appendix = '<section class="highlights-page"><h1>Highlights</h1><ol>' + ''.join(highlight_items) + '</ol></section>'
     # Plain pages only. Exported editor pages use absolute physical A4 coordinates;
     # old unsaved snapshots keep their flowing blocks so no historical words disappear.
-    css = f'''@page {{ size:A4; margin:0; }}
+    css = journal_font_css() + f'''@page {{ size:A4; margin:0; }}
       * {{ box-sizing:border-box }}
-      body {{ margin:0; background:#fffefa; color:#43332e; font-family:Georgia,serif; font-size:16px; line-height:1.65 }}
-      .journal-page {{ width:210mm; min-height:297mm; padding:17mm; margin:0; break-before:page; overflow-wrap:anywhere; background:#fffefa; }}
+      body {{ margin:0; background:#fffefa; color:#43332e; font-family:ReverieJournal,'DejaVu Serif',serif; font-size:16px; line-height:1.65 }}
+      .journal-page {{ position:relative; width:210mm; min-height:297mm; padding:17mm; margin:0; break-before:page; overflow-wrap:anywhere; background:#fffefa; }}
       .journal-page.first-page {{ break-before:auto }}
-      .journal-page.fixed-layout {{ height:297mm; overflow:hidden; break-inside:avoid }}
+      .journal-page.fixed-layout {{ height:297mm; break-inside:avoid }}
       .journal-page-header {{ height:13mm; padding:0; margin:0; border:0 }}
-      .journal-page-header h1 {{ margin:0; color:#43332e; font:normal 18pt/1.2 Georgia,serif }}
+      .journal-page-header h1 {{ margin:0; color:#43332e; font:normal 24px/1.2 ReverieJournal,'DejaVu Serif',serif }}
       .journal-day-records, .journal-day-record {{ margin:0; padding:0 }}
-      .journal-day-record h2 {{ margin:0 0 3mm; font:600 13pt Georgia,serif }}
-      .journal-page-blocks {{ font-size:0; line-height:normal }}
+      .journal-day-record h2 {{ margin:0 0 3mm; font:700 13pt ReverieJournal,'DejaVu Serif',serif }}
+      .journal-page-blocks {{ width:176mm; font-size:0; line-height:normal }}
       .journal-page.fixed-layout .journal-page-blocks {{ position:relative; width:176mm; height:230mm }}
       .page-block {{ box-sizing:border-box; display:block; min-width:0; margin:0 0 4mm;
-        padding:2mm; color:#43332e; font-family:Georgia,serif; line-height:1.65;
-        white-space:pre-wrap; overflow-wrap:anywhere }}
-      .fixed-layout .page-block {{ margin:0; border:0; border-radius:0 }}
+        padding:2mm; border:1px solid transparent; border-radius:0; color:#43332e;
+        font-family:ReverieJournal,'DejaVu Serif',serif; line-height:1.65;
+        font-kerning:normal; hyphens:none; white-space:pre-wrap; overflow-wrap:anywhere; transform-origin:center }}
+      .fixed-layout .page-block {{ margin:0 }}
       .width-full {{ width:100% }} .width-wide {{ width:75% }} .width-half {{ width:50% }}
-      .block-note {{ background:none; border:0; font-style:normal }}
-      .block-image {{ margin:0 0 4mm; border:0; white-space:normal; text-align:center; break-inside:avoid }}
-      .block-image img {{ display:block; width:100%; max-width:100%; max-height:110mm;
-        object-fit:contain; margin:0 auto }}
-      .block-image figcaption {{ margin-top:2mm; color:#75675e; font:normal 9pt Georgia,serif }}
-      .journal-source-heading {{ margin:0 0 2mm; font:normal 9pt/1.4 Georgia,serif; color:#8c675c }}
-      .image-highlight {{ outline:1mm solid #ead6a2 }}
-      mark {{ background:#f4df91; color:inherit }}
-      .highlights-page {{ width:210mm; padding:17mm; break-before:page }}
-      .highlights-page h1 {{ margin:0 0 8mm; font:normal 24pt Georgia,serif }}
-      .highlights-page ol {{ list-style:none; padding:0; margin:0 }}
-      .highlights-page li {{ margin:0 0 8mm; break-inside:avoid }}
-      .highlights-page li small {{ display:block; margin-top:2mm; color:#786b63; font-size:9pt }}
-      .highlights-page blockquote {{ margin:0; font-size:13pt }}
-      .highlights-page .photo-highlight img {{ max-width:55mm; max-height:45mm; object-fit:contain }}'''
-    return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body>' + ''.join(sections) + appendix + '</body></html>'
+      .block-note {{ background:none; font-style:normal }}
+      .block-text p {{ margin:0; padding:0; border:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; color:inherit; }}
+      .block-text .added-text {{ min-height:40px }}
+      .block-image {{ white-space:normal; text-align:center; break-inside:avoid }}
+      .photo-figure {{ margin:0; padding:0 }}
+      .block-image img {{ display:block; width:auto; height:auto; max-width:100%; max-height:110mm;
+        object-fit:contain; margin:0 auto; border:0 }}
+      .block-image figcaption {{ margin:2mm 0 0; padding:0; min-height:18px; color:#75675e;
+        font:italic 12px/18px ReverieJournal,'DejaVu Serif',serif; text-align:center; white-space:pre-wrap; overflow-wrap:anywhere }}
+      .journal-source-heading {{ margin:0 0 8px; font:700 12px/1.4 ReverieJournal,'DejaVu Serif',serif; letter-spacing:.03em; color:#8c675c }}
+      '''
+    return '<!doctype html><html><head><meta charset="utf-8"><style>' + css + '</style></head><body>' + ''.join(sections) + '</body></html>'
 
 
-def journal_print_transforms(document, placements, margin_mm):
-    """Keep canvas transforms when the measured printed block has room."""
-    px_per_mm = 96 / 25.4
-    margin = margin_mm * px_per_mm
-    bottom_margin = 16 * px_per_mm
-    # A block fragmented by pagination has an anchor on each of its sheets.
-    fragmented, seen = set(), set()
-    for page in document.pages:
-        anchored = page.anchors.keys() & placements.keys()
-        fragmented.update(seen & anchored)
-        seen.update(anchored)
+class JournalGeometryError(ValueError):
+    """Layout-only error, with render group identifiers (never journal content)."""
+    def __init__(self, message, keys):
+        super().__init__(message)
+        self.keys = frozenset(keys)
 
-    rules = []
-    for page in document.pages:
-        bounds = {key: box for key, box in page.anchors.items()
-                  if key.startswith(('journal-block-', 'journal-heading-'))}
-        for anchor, box in list(bounds.items()):
-            if anchor not in placements or anchor in fragmented:
+
+def verify_journal_geometry(document, source):
+    """Verify painted geometry and text/photo completeness before writing a PDF."""
+    ids = set(re.findall(r'id="(parity-block-[0-9]+-[0-9]+)"', source))
+    fixed_or_transformed = set(re.findall(r'id="(parity-block-[0-9]+-[0-9]+)"[^>]*data-(?:fixed-block|authored-transform)="true"', source))
+    if not ids:
+        return
+    expected, rendered, image_counts, expected_images = {}, {}, {}, {}
+    split, outside = set(), set()
+    def normalized(text):
+        return re.sub(r'[\s\u00ad\u200b]+', '', text)
+    for sheet in document.pages:
+        for box in sheet._page_box.descendants():
+            element = getattr(box, 'element', None)
+            key = element.get('id') if element is not None else None
+            if key not in ids:
                 continue
-            x, y, rotation = placements[anchor]
-            center_x, center_y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-            half_width, half_height = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
-            for dy_mm, angle in dict.fromkeys(((y, rotation), (0, rotation), (y, 0), (0, 0))):
-                radians = math.radians(angle)
-                cosine, sine = abs(math.cos(radians)), abs(math.sin(radians))
-                width = half_width * cosine + half_height * sine
-                height = half_height * cosine + half_width * sine
-                min_x = margin - center_x + width
-                max_x = page.width - margin - center_x - width
-                if min_x > max_x + .001:
-                    continue
-                dx = max(min_x, min(x * px_per_mm, max_x))
-                dy = dy_mm * px_per_mm
-                candidate = (center_x + dx - width, center_y + dy - height,
-                             center_x + dx + width, center_y + dy + height)
-                left, top, right, bottom = candidate
-                if top < margin - .001 or bottom > page.height - bottom_margin + .001:
-                    continue
-                if any(left < other[2] and right > other[0] and top < other[3] and bottom > other[1]
-                       for key, other in bounds.items() if key != anchor):
-                    continue
-                if abs(dx) > .001 or dy or angle:
-                    rules.append(f'#{anchor} {{ transform:translate({dx:.6f}px,{dy:.6f}px) rotate({angle}deg) }}')
-                    bounds[anchor] = candidate
-                break
-    return '\n'.join(rules)
+            if key in rendered and key in fixed_or_transformed:
+                split.add(key)
+            expected.setdefault(key, normalized(''.join(element.itertext())))
+            expected_images.setdefault(key, sum(1 for item in element.iter('img')))
+            children = list(box.descendants())
+            rendered.setdefault(key, []).append(normalized(''.join(getattr(child, 'text', '') for child in children)))
+            image_counts[key] = image_counts.get(key, 0) + sum(
+                1 for child in children if getattr(child, 'element_tag', None) == 'img' and getattr(child, 'replacement', None) is not None)
+            if key not in fixed_or_transformed:
+                continue
+            x, y = box.border_box_x(), box.border_box_y()
+            w, h = box.border_width(), box.border_height()
+            corners = [(x,y), (x+w,y), (x,y+h), (x+w,y+h)]
+            matrix = getattr(box, 'transformation_matrix', None)
+            if matrix is not None:
+                corners = [matrix.transform_point(a,b) for a,b in corners]
+            if any(a < -1 or a > sheet.width + 1 or b < -1 or b > sheet.height + 1 for a,b in corners):
+                outside.add(key)
+    missing = ids - set(rendered)
+    lost = {key for key in ids & set(rendered)
+            if ''.join(rendered[key]) != expected[key] or image_counts[key] != expected_images[key]}
+    bad = split | outside | missing | lost
+    if bad:
+        raise JournalGeometryError('A saved journal box exceeds a sheet or would lose text or a photo in the PDF', bad)
+
+
+def reset_export_layout(page):
+    """Create an export-only flowing copy. Never mutate the immutable snapshot.
+
+    Keep source text, added notes, photos, captions and highlights. Reset only
+    layout properties. A long transcript may paginate without clipping.
+    """
+    blocks = []
+    for block in page['blocks']:
+        clean = {k: v for k, v in block.items()
+                 if k not in ('topMm', 'x', 'y', 'rotation', 'widthPercent', 'heightMm', 'fontSize', 'layer')}
+        clean['width'] = 'wide' if clean['kind'] == 'image' else 'full'
+        blocks.append(clean)
+    return {**page, 'blocks': blocks}
+
+
+def render_group_owners(pages):
+    """Mirror the mixed fixed/flow grouping in render_journal_pages_html."""
+    owners = []
+    for index, page in enumerate(pages):
+        flags = {block.get('topMm') is not None for block in page['blocks']}
+        owners.extend([index] * (2 if flags == {True, False} else 1))
+    return owners
 
 
 def write_journal_pages_pdf(book, pages, image_urls):
@@ -897,23 +935,30 @@ def write_journal_pages_pdf(book, pages, image_urls):
     html_doc = HTML(string=source, url_fetcher=safe_fetcher)
     if book.get('savedDaysOnly') is not True:
         return html_doc.write_pdf()
-    placements = {}
-    for page_index, page in enumerate(pages):
-        for block_index, block in enumerate(page['blocks']):
-            x, y, rotation = int(block.get('x', 0)), int(block.get('y', 0)), int(block.get('rotation', 0))
-            # v9 blocks already have physical A4 positions and must never
-            # receive the legacy transform a second time.
-            if block.get('topMm') is None and (x or y or rotation):
-                placements[f'journal-block-{page_index}-{block_index}'] = (x, y, rotation)
-    if not placements:
-        return html_doc.write_pdf()
-    measured = html_doc.render()
-    transforms = journal_print_transforms(measured, placements, journal_print_margin(book))
-    if not transforms:
-        return measured.write_pdf()
-    # Transforms change painted positions without changing line wrapping or page breaks.
-    source = source.replace('</style>', '\n' + transforms + '</style>', 1)
-    return HTML(string=source, url_fetcher=safe_fetcher).write_pdf()
+    if not all(journal_font_path(name).is_file() for name in JOURNAL_FONTS):
+        raise RuntimeError('Packaged journal fonts are missing')
+    working = list(pages)
+    reset = set()
+    while True:
+        document = html_doc.render()
+        try:
+            verify_journal_geometry(document, source)
+        except JournalGeometryError as exc:
+            owners = render_group_owners(working)
+            affected = {owners[int(key.split('-')[2])] for key in exc.keys}
+            new = affected - reset
+            # Never bypass the verifier, and do not retry a layout that already
+            # failed in safe flow. Genuine missing media remains an error.
+            if not new or affected & reset:
+                raise
+            for index in new:
+                working[index] = reset_export_layout(pages[index])
+            reset.update(new)
+            warnings.warn(f'Journal PDF: reset layout on {len(new)} affected snapshot(s) for export only', RuntimeWarning)
+            source = render_journal_pages_html(book, working, image_urls)
+            html_doc = HTML(string=source, url_fetcher=safe_fetcher)
+        else:
+            return document.write_pdf()
 
 
 def measure_notebook_writing_heights(document, book):

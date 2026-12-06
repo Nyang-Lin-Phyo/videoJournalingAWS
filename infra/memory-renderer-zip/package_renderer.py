@@ -149,6 +149,7 @@ print('WeasyPrint + Pillow bundled dependencies: PDF smoke test PASSED')''', env
     renderer_root.mkdir(exist_ok=True)
     for filename in ('memory_export_worker.py', 'journal_pages.py', 'memory-book-templates.json'):
         shutil.copyfile(ROOT / filename, renderer_root / filename)
+    shutil.copytree(ROOT / 'journal-fonts', renderer_root / 'journal-fonts', dirs_exist_ok=True)
     zip_directory(renderer_root, BUILD / 'renderer.zip')
     zip_directory(LAYER, BUILD / 'layer.zip')
     manifest = dict(python='3.12', architecture='x86_64', weasyprint='70.0',

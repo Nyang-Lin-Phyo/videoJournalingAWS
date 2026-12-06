@@ -29,6 +29,8 @@ PACKAGE_FILES = {
     'memory_export_worker.py': INFRA / 'lambda' / 'memory_export_worker.py',
     'journal_pages.py': INFRA / 'lambda' / 'journal_pages.py',
     'memory-book-templates.json': INFRA / 'lambda' / 'memory-book-templates.json',
+    **{f'journal-fonts/{name}': INFRA / 'lambda' / 'journal-fonts' / name
+       for name in ('DejaVuSerif.ttf', 'DejaVuSerif-Bold.ttf', 'DejaVuSerif-Italic.ttf', 'LICENSE.txt')},
 }
 DEFAULT_PREFIX = 'infra-builds/memory-renderer'
 

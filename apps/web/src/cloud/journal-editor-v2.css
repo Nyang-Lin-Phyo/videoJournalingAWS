@@ -214,4 +214,30 @@
 .journal-design-canvas .journal-source-block-heading { color: #8c675c; font-family: Georgia, serif; font-size: 12px; line-height: 1.4; }
 .journal-design-canvas .journal-page-block figcaption input { font-family: Georgia, serif; font-size: 12px; }
 .journal-design-canvas .journal-note-text { background: transparent !important; border: 0 !important; font-style: normal; }
-.journal-design-canvas.is-page-highlight > header { border: 0 !important; }
+
+/* Editor/PDF parity: physical A4 coordinates and the identical packaged font files.
+   Selection, lock badges and handles never participate in block measurement. */
+@font-face { font-family: ReverieJournal; src: url('/journal-fonts/DejaVuSerif.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: ReverieJournal; src: url('/journal-fonts/DejaVuSerif-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: ReverieJournal; src: url('/journal-fonts/DejaVuSerif-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; font-display: block; }
+.journal-editor-workspace .journal-a4-preview { font-family: ReverieJournal, 'DejaVu Serif', serif; }
+.journal-design-canvas > header time, .journal-continuation-heading time { font: normal 24px/1.2 ReverieJournal, 'DejaVu Serif', serif; color: #43332e; }
+.journal-continuation { margin-top: 54mm; }
+.journal-continuation-heading { height: 13mm; margin: 0; padding: 0; }
+.journal-parity-groups { width: 176mm; }
+.journal-editor-canvas-area { display: block; height: auto; min-height: 230mm; padding: 0; }
+.journal-editor-canvas-area.is-fixed-layout { height: 230mm; }
+.journal-editor-canvas-area:not(.is-fixed-layout) > .journal-block-wrap { margin: 0 0 4mm; display: flow-root; }
+.journal-editor-canvas-area .journal-design-block, .journal-editor-canvas-area .journal-design-block.is-selected { border: 1px solid transparent; padding: 2mm; border-radius: 0; font-family: ReverieJournal, 'DejaVu Serif', serif; line-height: 1.65; transform-origin: center; }
+.journal-editor-canvas-area .journal-design-block.is-selected { outline: 1px solid #a45a4b; }
+.journal-editor-canvas-area .journal-design-block.is-note { background: transparent; }
+.journal-editor-canvas-area .journal-design-block .journal-transcript-source,
+.journal-editor-canvas-area .journal-design-block > textarea.journal-editable-paragraph { font-family: ReverieJournal, 'DejaVu Serif', serif; font-weight: 400; line-height: 1.65; color: #43332e; padding: 0; margin: 0; border: 0; letter-spacing: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
+.journal-added-paragraph { min-height: 40px; }
+.journal-design-canvas .journal-source-block-heading { font: 700 12px/1.4 ReverieJournal, 'DejaVu Serif', serif; letter-spacing: .03em; margin: 0 0 8px; color: #8c675c; }
+.journal-editor-canvas-area .journal-source-lock { position: absolute; top: 0; right: 0; transform: translateY(-100%); margin: 0; pointer-events: none; }
+.journal-editor-canvas-area .journal-design-block > figure { margin: 0; padding: 0; text-align: center; }
+.journal-editor-canvas-area .journal-design-block > figure img { display: block; width: auto; height: auto; max-width: 100%; max-height: 110mm; object-fit: contain; margin: 0 auto; border: 0; }
+.journal-editor-canvas-area .journal-design-block > figure figcaption { margin: 2mm 0 0; padding: 0; }
+.journal-editor-canvas-area textarea.journal-photo-caption { display: block; box-sizing: border-box; width: 100%; min-height: 18px; height: 18px; resize: none; overflow: hidden; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; color: #75675e; text-align: center; font: italic 12px/18px ReverieJournal, 'DejaVu Serif', serif; letter-spacing: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
+.journal-editor-canvas-area textarea.journal-photo-caption:focus { outline: 1px dotted #a45a4b; }

@@ -118,7 +118,7 @@ class PrivateURLFetcherTests(unittest.TestCase):
 
 
 class ExportSnapshotTests(unittest.TestCase):
-    def test_journal_page_renderer_preserves_order_width_images_and_highlights(self):
+    def test_journal_page_renderer_preserves_order_width_images_and_ignores_legacy_highlights(self):
         book = {'contentMode': 'journal-pages', 'templateId': 'notebook-v1', 'includeHighlights': True,
                 'pageColor': '#f7f3ea', 'marginMm': 18}
         long_text = '\n'.join(f'Paragraph {number}: the words continue naturally.' for number in range(120))
@@ -131,16 +131,19 @@ class ExportSnapshotTests(unittest.TestCase):
         ]
         rendered = worker.render_journal_pages_html(book, pages, {'photo-id':'data:image/jpeg;base64,ZmFrZQ=='})
         self.assertLess(rendered.index('Reordered later entry'), rendered.index('Second printed entry'))
-        self.assertIn('first-page page-highlight legacy-layout', rendered)
+        self.assertIn('first-page legacy-layout', rendered)
+        self.assertNotIn('page-highlight', rendered)
         self.assertIn('journal-day-page legacy-layout', rendered)
         self.assertIn('width-half', rendered)
         self.assertIn('width-wide', rendered)
         self.assertIn('width-full', rendered)
         self.assertIn('src="data:image/jpeg;base64,ZmFrZQ=="', rendered)
-        self.assertIn('<mark>selected line</mark>', rendered)
-        self.assertIn('<h1>Highlights</h1>', rendered)
+        self.assertIn('A small selected line.', rendered)
+        self.assertNotIn('<mark>', rendered)
+        self.assertNotIn('<h1>Highlights</h1>', rendered)
         self.assertIn('The blue evening', rendered)
-        self.assertIn('Selected journal page', rendered)
+        self.assertNotIn('Selected journal page', rendered)
+        self.assertNotIn('image-highlight', rendered)
         self.assertIn('display:block; min-width:0', rendered)
         for number in range(120):
             self.assertIn(f'Paragraph {number}:', rendered)

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import CloudPreviewApp from "../src/cloud/CloudPreviewApp";
+import { withoutHighlights } from "../src/cloud/JournalPageEditor";
+import type { JournalPage } from "../src/cloud/analysisApi";
 
 afterEach(() => {
   localStorage.removeItem("reverie-daily-collections-v1:local-cloud-preview");
@@ -58,6 +60,23 @@ describe("journal pages", () => {
     expect(within(reopened).getByText("Transcript locked")).toBeVisible();
     fireEvent.focus(savedNote);
     expect(screen.getByRole("textbox", { name: "Box name" })).toHaveValue("Private thoughts");
+  });
+
+  it("resets layout without deleting words, and keeps reset reversible until saved", async () => {
+    render(<CloudPreviewApp onboarded />);
+    const canvas = await openWalkDay();
+    fireEvent.click(within(canvas).getByRole("button", { name: /Add text box/ }));
+    const note = within(canvas).getByRole("textbox", { name: /Added text/ });
+    fireEvent.change(note, { target: { value: "Keep this personal note." } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Width" }), { target: { value: "60" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save page" }));
+    await screen.findByText("Page saved.");
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
+    expect(within(canvas).getByRole("textbox", { name: /Added text/ })).toHaveValue("Keep this personal note.");
+    expect(within(canvas).getByRole("textbox", { name: /Added text/ }).closest(".journal-design-block")).toHaveStyle({ width: "100%" });
+    expect(within(canvas).getByText("Transcript locked")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Reset page" }));
+    expect(within(canvas).getByRole("textbox", { name: /Added text/ }).closest(".journal-design-block")).toHaveStyle({ width: "60%" });
   });
 
   it("grows editable text to show every line without an inner scrollbar", async () => {
@@ -196,33 +215,34 @@ describe("journal pages", () => {
     expect(within(library).getByText("Choose a collection to preview, download, or rename it.")).toBeVisible();
   });
 
-  it("renders text highlights inline in yellow and clears them from the selected block controls", async () => {
+  it("does not offer highlighting and keeps added text editable", async () => {
     render(<CloudPreviewApp onboarded />);
     const canvas = await openWalkDay();
+    expect(screen.queryByLabelText("Highlight this page")).not.toBeInTheDocument();
     fireEvent.click(within(canvas).getByRole("button", { name: /Add text box/ }));
-    const note = within(canvas).getByRole("textbox", { name: "Added text 2" }) as HTMLTextAreaElement;
+    const note = within(canvas).getByRole("textbox", { name: "Added text 2" });
     fireEvent.change(note, { target: { value: "echo echo" } });
-    note.setSelectionRange(5, 9);
-    fireEvent.select(note);
-
     const inspector = screen.getByRole("complementary", { name: "Selected box properties" });
-    fireEvent.click(within(inspector).getByRole("button", { name: "Highlight selection" }));
-    const mark = within(canvas).getByText("echo", { selector: "mark" });
-    expect(mark).toBeVisible();
-    expect(mark).toHaveAttribute("style", expect.stringContaining("rgb(241, 217, 118)"));
-    expect(within(canvas).queryByText(/Highlighted:/)).not.toBeInTheDocument();
-
+    expect(within(inspector).queryByRole("button", { name: /highlight/i })).not.toBeInTheDocument();
+    expect(within(inspector).getByRole("button", { name: "Delete added text" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Save page" }));
     expect(await screen.findByText("Page saved.")).toBeVisible();
-    fireEvent.click(screen.getAllByRole("button", { name: /Journal history/ })[1]);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit day" }));
-    const reopened = await screen.findByRole("article", { name: "Journal page design canvas" });
-    const reopenedMark = within(reopened).getByText("echo", { selector: "mark" });
-    expect(reopenedMark.previousSibling?.textContent).toBe("echo ");
-    fireEvent.click(within(reopened).getByRole("group", { name: "Added text box 2" }));
-    const reopenedInspector = screen.getByRole("complementary", { name: "Selected box properties" });
+    expect(note).toHaveValue("echo echo");
+  });
 
-    fireEvent.click(within(reopenedInspector).getByRole("button", { name: "Clear highlight" }));
-    expect(within(reopened).queryByText("echo", { selector: "mark" })).not.toBeInTheDocument();
+  it("strips all legacy highlight metadata without altering saved content or geometry", () => {
+    const page: JournalPage = { journalId: "day", title: "Day", date: "2026-12-05", revision: 2, highlightPage: true, blocks: [
+      { id: "source-a", kind: "text", width: "half", text: "Original words", source: true, highlight: "Original", highlightStart: 0, highlightEnd: 8, topMm: 30 },
+      { id: "note", kind: "text", width: "wide", text: "Personal note", highlight: "note", rotation: 10 },
+      { id: "photo", kind: "image", width: "wide", photoId: "p", caption: "My photo", highlight: true, topMm: 80, layer: 2 },
+    ] };
+    const clean = withoutHighlights(page);
+    expect(clean).toEqual({ ...page, highlightPage: false, blocks: [
+      { id: "source-a", kind: "text", width: "half", text: "Original words", source: true, topMm: 30 },
+      { id: "note", kind: "text", width: "wide", text: "Personal note", rotation: 10 },
+      { id: "photo", kind: "image", width: "wide", photoId: "p", caption: "My photo", topMm: 80, layer: 2 },
+    ] });
+    expect(page.highlightPage).toBe(true);
+    expect(page.blocks[0].highlight).toBe("Original");
   });
 });

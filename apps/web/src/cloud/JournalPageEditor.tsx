@@ -4,8 +4,8 @@ import { createPortal } from "react-dom";
 import { useCloudEnvironment } from "./CloudEnvironment";
 import type { JournalPage, JournalPageBlock, MemoryPhoto } from "./analysisApi";
 import { constrainDrag, correctionToBounds } from "./journalCanvasGeometry";
+import { nextBoxPosition } from "./journalInsertPosition";
 import { addFrontLayer, layersFrontToBack, moveLayerToIndex, normalizeLayers, nudgeLayer } from "./journalLayering";
-import { highlightRange, selectedHighlight, updateTextHighlight } from "./journalHighlights";
 
 type Gesture = {
   id: string; mode: "move" | "resize" | "rotate"; edge?: string; pointerId: number;
@@ -30,10 +30,14 @@ type LayerPointerDrag = {
   icon: string;
 };
 
-function renderHighlightedText(block: Extract<JournalPageBlock, { kind: "text" }>) {
-  const range = highlightRange(block.text, block);
-  if (!range) return block.text;
-  return <>{block.text.slice(0, range.start)}<mark style={{ backgroundColor: "#f1d976", color: "#43332e", padding: "0 1px" }}>{block.text.slice(range.start, range.end)}</mark>{block.text.slice(range.end)}</>;
+// Retire legacy highlight metadata without altering content or geometry.
+export function withoutHighlights(page: JournalPage): JournalPage {
+  return { ...page, highlightPage: false, blocks: page.blocks.map(block => {
+    const clean = { ...block };
+    delete clean.highlight;
+    if (clean.kind === "text") { delete clean.highlightStart; delete clean.highlightEnd; }
+    return clean;
+  }) };
 }
 const LAYER_DRAG_THRESHOLD = 5;
 const LAYER_SETTLE_MS = 190;
@@ -49,7 +53,7 @@ const boxName = (block: JournalPageBlock, index: number) => block.name?.trim() |
 function fitNote(node: HTMLTextAreaElement | null) {
   if (!node) return;
   node.style.height = "auto";
-  node.style.height = `${Math.max(40, node.scrollHeight)}px`;
+  node.style.height = `${Math.max(node.classList.contains("journal-photo-caption") ? 18 : 40, node.scrollHeight)}px`;
   node.scrollTop = 0;
 }
 
@@ -95,7 +99,6 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [selection, setSelection] = useState<{ id: string; start: number; end: number } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Selection and text editing are separate, as in a slide editor.
   // Click-and-drag moves a box; double-click unlocks only the added note.
@@ -120,7 +123,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
         const normalized = loaded.blocks.some(block => block.kind === "text" && block.id.startsWith("source-"))
           ? { ...loaded, blocks: loaded.blocks.map(block => block.kind === "text" && block.id.startsWith("source-") ? { ...block, source: true } : block) }
           : loaded;
-        const ready = { ...normalized, blocks: normalizeLayers(normalized.blocks) };
+        const ready = withoutHighlights({ ...normalized, blocks: normalizeLayers(normalized.blocks) });
         savedPage.current = structuredClone(ready);
         setPage(ready); setPhotos(library); retryPhotos.current.clear(); setError("");
       })
@@ -131,8 +134,16 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   // A callback ref only runs when a textarea mounts. Refit after *every* content,
   // font-size or box-width change too; otherwise typing reveals a small internal viewport.
   useLayoutEffect(() => {
-    canvasRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph").forEach(fitNote);
+    canvasRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph, textarea.journal-photo-caption").forEach(fitNote);
   }, [page?.blocks]);
+
+  useEffect(() => {
+    let active = true;
+    void document.fonts?.ready.then(() => {
+      if (active) canvasRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph, textarea.journal-photo-caption").forEach(fitNote);
+    });
+    return () => { active = false; };
+  }, [page?.date]);
 
   // Focus an added note when the user double-clicks it (or inserts a new one).
   useEffect(() => {
@@ -163,7 +174,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       const nextWidth = entries[0]?.contentRect.width ?? previousWidth;
       if (nextWidth > 0 && Math.abs(nextWidth - previousWidth) > 0.5) {
         previousWidth = nextWidth;
-        canvas.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph").forEach(fitNote);
+        canvas.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph, textarea.journal-photo-caption").forEach(fitNote);
       }
     });
     observer.observe(canvas);
@@ -204,12 +215,17 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   // Using its bounding box rather than only x/y means even angled corners stay on the page.
   useLayoutEffect(() => {
     if (!page || gesture.current?.mode === "move") return;
-    const bounds = canvasRef.current?.getBoundingClientRect();
-    if (!bounds || bounds.width === 0) return;
+    // Do not silently reposition a saved design on opening it. Only user edits
+    // run the interactive bounds correction.
+    if (savedPage.current && JSON.stringify(savedPage.current.blocks) === JSON.stringify(page.blocks)) return;
     const corrections = new Map<string, { x: number; y: number; widthPercent?: number }>();
     for (const block of page.blocks) {
+      if (block.id !== selectedId) continue;
       const element = document.getElementById(`journal-frame-${block.id}`);
-      if (!element) continue;
+      const group = element?.parentElement?.parentElement;
+      if (!element || !group) continue;
+      const bounds = group.getBoundingClientRect();
+      if (!bounds.width) continue;
       const rect = element.getBoundingClientRect();
       if (rect.width === 0) continue; // e.g. JSDOM, before layout
       const maxWidth = Math.max(40, bounds.width - 14);
@@ -229,6 +245,11 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
 
   if (!page) return <section className="journal-page-editor"><button className="button button-secondary" onClick={onBack}>Back to history</button>{error ? <p role="alert">{error}</p> : <p>Opening your page…</p>}</section>;
   const pageSnapshot = page;
+  const fixedBlocks = page.blocks.filter(block => block.topMm !== undefined);
+  const flowBlocks = page.blocks.filter(block => block.topMm === undefined);
+  const groups = fixedBlocks.length
+    ? [{ fixed: true, blocks: fixedBlocks }, ...(flowBlocks.length ? [{ fixed: false, blocks: flowBlocks }] : [])]
+    : [{ fixed: false, blocks: flowBlocks }];
   const selectedBlock = page.blocks.find(block => block.id === selectedId);
   const rankedLayers = layersFrontToBack(page.blocks);
   const photoUrl = (id: string) => photos.find(photo => photo.photo_id === id && photo.status === "complete")?.url;
@@ -350,7 +371,8 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
     if (busy || event.button !== 0) return;
     const block = pageSnapshot.blocks.find(value => value.id === id);
     const frameElement = document.getElementById(`journal-frame-${id}`);
-    const bounds = canvasRef.current?.getBoundingClientRect();
+    const group = frameElement?.parentElement?.parentElement;
+    const bounds = group?.getBoundingClientRect();
     if (!block || !frameElement || !bounds) return;
     event.preventDefault(); event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -360,7 +382,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       id, mode, edge, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
       x: block.x ?? 0, y: block.y ?? 0, width: defaultWidth(block),
       height: block.heightMm ?? Math.round(frameElement.offsetHeight / MM),
-      frameWidth: canvasRef.current?.clientWidth ?? 500, rotation: block.rotation ?? 0,
+      frameWidth: group?.clientWidth || 500, rotation: block.rotation ?? 0,
       centerX, centerY, startAngle: Math.atan2(event.clientY - centerY, event.clientX - centerX) * 180 / Math.PI,
       rect, bounds,
     };
@@ -407,19 +429,40 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       // x/y translation and rotation remain unchanged, so legacy pages keep their appearance.
       const canvas = canvasRef.current;
       if (!canvas) throw new Error("The page canvas is not available.");
+      // Wait for real font metrics and owner-checked images before measuring.
+      if (document.fonts?.ready) await document.fonts.ready;
+      if (typeof document.fonts?.check === "function" && !document.fonts.check('16px ReverieJournal')) {
+        throw new Error("The journal font is still loading. Try saving again.");
+      }
+      for (const img of canvas.querySelectorAll<HTMLImageElement>("img")) {
+        if (typeof img.decode === "function") await img.decode();
+      }
+      if (canvas.querySelector(".journal-photo-pending")) throw new Error("A photo is unavailable. Refresh photos before saving.");
+      canvas.querySelectorAll<HTMLTextAreaElement>("textarea.journal-editable-paragraph, textarea.journal-photo-caption").forEach(fitNote);
+      const alreadyFixed = pageSnapshot.blocks.some(block => block.topMm !== undefined);
+      const flowFits = !alreadyFixed && pageSnapshot.blocks.every(block => {
+        const frame = document.getElementById(`journal-frame-${block.id}`);
+        const group = frame?.parentElement?.parentElement;
+        if (!frame || !group) return false;
+        const rect = frame.getBoundingClientRect(), bounds = group.getBoundingClientRect();
+        return !rect.width || (rect.top >= bounds.top - 3 && rect.bottom <= bounds.top + 230 * MM + 3);
+      });
       const fixedBlocks = pageSnapshot.blocks.map(block => {
         const frame = document.getElementById(`journal-frame-${block.id}`);
         const wrapper = frame?.parentElement;
-        if (!wrapper || !frame) throw new Error("A page element is missing. Reload the editor and retry.");
-        // Reject clipped output rather than silently dropping words or photographs.
-        // Bounding rectangles include rotation, unlike offsetTop (the saved baseline).
-        const paperBounds = canvas.getBoundingClientRect();
+        const group = wrapper?.parentElement;
+        if (!wrapper || !frame || !group) throw new Error("A page element is missing. Reload the editor and retry.");
+        const paperBounds = group.getBoundingClientRect();
         const boxBounds = frame.getBoundingClientRect();
+        const freeze = block.topMm !== undefined || flowFits;
         if (paperBounds.width > 0 && boxBounds.width > 0 &&
             (boxBounds.left < paperBounds.left - 3 || boxBounds.right > paperBounds.right + 3 ||
-             boxBounds.top < paperBounds.top - 3 || boxBounds.bottom > paperBounds.bottom + 3)) {
+             (freeze && (boxBounds.top < paperBounds.top - 3 || boxBounds.bottom > paperBounds.top + 230 * MM + 3)))) {
           throw new Error("A box extends past the printable page. Move or resize it before saving.");
         }
+        // Keep overflowing or newly appended content in flow, so additional
+        // recordings never reflow or overwrite an already authored canvas.
+        if (!freeze) return { ...block, widthPercent: defaultWidth(block) };
         const topMm = block.topMm ?? Math.round(wrapper.offsetTop / MM);
         const measuredHeightMm = Math.round(frame.offsetHeight / MM);
         const heightMm = Math.max(block.heightMm ?? 15, measuredHeightMm || 0);
@@ -428,9 +471,9 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
         }
         return { ...block, topMm, heightMm, widthPercent: defaultWidth(block) };
       });
-      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: fixedBlocks, highlightPage: pageSnapshot.highlightPage, templateId: pageSnapshot.templateId });
-      savedPage.current = structuredClone(saved);
-      setPage(saved); setNotice("Page saved.");
+      const saved = await services.saveDailyPage(accessToken, dayKey, timezone, { revision: pageSnapshot.revision, blocks: withoutHighlights({ ...pageSnapshot, blocks: fixedBlocks }).blocks, highlightPage: false, templateId: pageSnapshot.templateId });
+      savedPage.current = structuredClone(withoutHighlights(saved));
+      setPage(withoutHighlights(saved)); setNotice("Page saved.");
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to save this page."); }
     finally { setBusy(false); }
   }
@@ -452,19 +495,11 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
       }
       setPhotos(library);
       const id = crypto.randomUUID();
-      setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "image", width: "wide", photoId, heightMm: 80, ...(current.blocks.every(block => block.topMm !== undefined) ? { topMm: Math.min(220, Math.max(20, ...current.blocks.map(block => (block.topMm ?? 0) + (block.heightMm ?? 30) + 7))) } : {}) }) }) : current);
+      setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "image", width: "wide", photoId, heightMm: 80, ...nextBoxPosition(current.blocks, 122) }) }) : current);
       setSelectedId(id);
       setNotice(isPreview ? "Photo added to this local preview. Save the page to keep its placement." : "Private photo uploaded. Save the page to keep its placement.");
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to add photo."); }
     finally { setUploading(false); }
-  }
-  function markSelection(id: string) {
-    const active = selection?.id === id ? selection : null;
-    const area = document.getElementById(`journal-block-${id}`) as HTMLTextAreaElement | null;
-    const selected = active && area ? selectedHighlight(area.value, active.start, active.end) : null;
-    if (!selected) { setError("Select a complete sentence or phrase in added text first."); return; }
-    update(id, block => block.kind === "text" ? { ...block, ...selected } : block);
-    setEditingId(null); setSelection(null); setNotice("Sentence marked as a highlight. Save the page to keep it."); setError("");
   }
   function deleteBlock(id: string) {
     const block = pageSnapshot.blocks.find(value => value.id === id);
@@ -474,14 +509,26 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   }
   function addText() {
     const id = uniqueBlockId(pageSnapshot.blocks);
-    setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "text", width: "wide", widthPercent: 75, text: "", fontSize: 16, heightMm: 15, ...(current.blocks.every(block => block.topMm !== undefined) ? { topMm: Math.min(220, Math.max(20, ...current.blocks.map(block => (block.topMm ?? 0) + (block.heightMm ?? 30) + 7))) } : {}) }) }) : current);
+    setPage(current => current ? ({ ...current, blocks: addFrontLayer(current.blocks, { id, kind: "text", width: "wide", widthPercent: 75, text: "", fontSize: 16, heightMm: 15, ...nextBoxPosition(current.blocks, 20) }) }) : current);
     setSelectedId(id);
     setEditingId(id); // Inserting a blank box should let the user type immediately.
+  }
+  function resetLayout() {
+    // Stage only a layout reset. The existing Save page action creates a new
+    // immutable revision; Reset page can still discard these unsaved changes.
+    setPage(current => current ? ({ ...current, blocks: current.blocks.map(block => {
+      const clean = { ...block, topMm: undefined, x: undefined, y: undefined,
+        rotation: undefined, widthPercent: undefined, heightMm: undefined,
+        layer: undefined, width: block.kind === "image" ? "wide" as const : "full" as const };
+      return clean.kind === "text" ? { ...clean, fontSize: undefined } : clean;
+    }) }) : current);
+    setSelectedId(null); setEditingId(null);
+    setNotice("Layout reset. Your words and photos are unchanged. Save the page to keep the new layout."); setError("");
   }
   function resetPage() {
     if (!savedPage.current) return;
     setPage(structuredClone(savedPage.current));
-    setSelectedId(null); setEditingId(null); setSelection(null);
+    setSelectedId(null); setEditingId(null);
     setNotice("Page reset to its last saved state."); setError("");
   }
 
@@ -490,7 +537,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
   return <section className="journal-page-editor">
     <div className="journal-editor-top"><button type="button" className="button button-secondary" onClick={onBack}>← Journal history</button><span>DAY {page.revision ? `REVISION ${page.revision}` : "DRAFT"}</span><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={() => setReloadKey(value => value + 1)}>Refresh recordings</button></div>
     <div className="journal-editor-heading"><p className="eyebrow">YOUR DAILY PAGE</p><h1>{new Date(page.date).toLocaleDateString(undefined, { dateStyle: "long", timeZone: timezone })}</h1><p>{page.sources?.length ?? 0} recording{page.sources?.length === 1 ? "" : "s"} combined · Original transcript wording is locked, but you can arrange its box.</p>{!!page.sources?.length && <ul className="journal-day-sources">{page.sources.map(source => <li key={source.id}>{source.title} <time>{new Date(source.date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: timezone })}</time></li>)}</ul>}</div>
-    <div className="journal-editor-actions"><label><input type="checkbox" checked={page.highlightPage} disabled={busy} onChange={e => setPage({ ...page, highlightPage: e.target.checked })}/> Highlight this page</label><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
+    <div className="journal-editor-actions"><label className="button button-secondary journal-photo-add">{uploading ? "Uploading photo…" : "+ Add private photo"}<input aria-label="Add a private photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || busy} onChange={e => { void addPhoto(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetPage}>Reset page</button><button type="button" className="button button-secondary" disabled={busy || uploading} onClick={resetLayout}>Reset layout</button><button type="button" className="button button-primary" disabled={busy || uploading} onClick={() => void save()}>{busy ? "Saving…" : "Save page"}</button></div>
     <p className="journal-canvas-hint">Click a text box to edit its words. Drag the surrounding frame area to move it. Use the corner handles to resize and the round handle to rotate. Original recordings stay locked.</p>
     {error && <p className="journal-editor-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {layerOverlay && typeof document !== "undefined" && createPortal(
@@ -503,15 +550,19 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
         <span className="journal-layer-floating-name">{layerOverlay.name}</span>
       </div>, document.body)}
     <div className="journal-editor-workspace">
-      <article className={`journal-a4-preview journal-design-canvas ${page.highlightPage ? "is-page-highlight" : ""}`} aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
+      <article className="journal-a4-preview journal-design-canvas" aria-label="Journal page design canvas" onClick={e => { if (e.target === e.currentTarget) { setSelectedId(null); setEditingId(null); } }}>
         <header><time>{displayDate}</time></header>
         <fieldset disabled={busy} className="journal-canvas-fieldset">
-          <div className={`journal-page-blocks journal-editor-canvas-area${page.blocks.every(block => block.topMm !== undefined) ? " is-fixed-layout" : ""}`} ref={canvasRef}>
-            {page.blocks.map((block, index) => {
+          <div className="journal-parity-groups" ref={canvasRef}>
+            {groups.map((group, groupIndex) => <div key={group.fixed ? "fixed" : "flow"} className={groupIndex ? "journal-continuation" : ""}>
+              {groupIndex > 0 && <header className="journal-continuation-heading"><time>{displayDate}</time></header>}
+              <div className={`journal-page-blocks journal-editor-canvas-area${group.fixed ? " is-fixed-layout" : ""}`}>
+            {group.blocks.map((block, groupBlockIndex) => {
+              const index = page.blocks.indexOf(block);
               const selected = selectedId === block.id;
               const source = block.kind === "text" && block.source ? page.sources?.find(value => value.id === block.sourceJournalId) : undefined;
-              const firstSourceBlock = !!source && !page.blocks.slice(0, index).some(value => value.kind === "text" && value.source && value.sourceJournalId === source.id);
-              return <div className="journal-block-wrap" key={block.id} style={{ zIndex: 600 - (block.layer ?? index + 1), ...(block.topMm !== undefined ? { top: `${block.topMm}mm` } : {}) }}>
+              const firstSourceBlock = !!source && !group.blocks.slice(0, groupBlockIndex).some(value => value.kind === "text" && value.source && value.sourceJournalId === source.id);
+              return <div className="journal-block-wrap" key={block.id} style={{ zIndex: 600 - (block.layer ?? index + 1), ...(group.fixed && block.topMm !== undefined ? { top: `${block.topMm}mm` } : {}) }}>
                 <section id={`journal-frame-${block.id}`} className={`journal-page-block journal-design-block width-${block.width} ${selected ? "is-selected" : ""} ${editingId === block.id ? "is-text-editing" : ""} ${block.kind === "text" && block.style === "note" ? "is-note" : ""}`}
                   tabIndex={0} role="group" aria-label={`${block.kind === "text" ? (block.source ? "Original transcript box" : "Added text box") : "Photo box"} ${index + 1}`}
                   style={{ width: `${defaultWidth(block)}%`, minHeight: block.heightMm ? `${block.heightMm}mm` : undefined, transform: `translate(${block.x ?? 0}mm, ${block.y ?? 0}mm) rotate(${block.rotation ?? 0}deg)` }}
@@ -532,7 +583,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
                     if ((e.target as HTMLElement).closest("textarea.journal-editable-paragraph")) {
                       setSelectedId(block.id); setEditingId(block.id); return;
                     }
-                    if (!(e.target as HTMLElement).closest("input, button, select, label")) startGesture(block.id, "move", e);
+                    if (!(e.target as HTMLElement).closest("input, textarea, button, select, label")) startGesture(block.id, "move", e);
                   }}
                   onPointerMove={updateGesture} onPointerUp={endGesture} onPointerCancel={endGesture}>
                   {firstSourceBlock && <div className="journal-source-block-heading">{source?.title}</div>}
@@ -541,12 +592,14 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
                     {(["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const).map(edge => <button key={edge} type="button" className={`journal-design-handle journal-edge-${edge}`} aria-label={`Resize ${edge} edge`} onPointerDown={e => startGesture(block.id, "resize", e, edge)} onPointerMove={updateGesture} onPointerUp={endGesture} onPointerCancel={endGesture}/>)}
                   </>}
                   {block.kind === "text" ? <>
-                    {block.source ? <p id={`journal-block-${block.id}`} className="journal-transcript-source" style={{ fontSize: `${block.fontSize ?? 16}px` }}>{block.text}</p> : block.highlight && editingId !== block.id ? <p id={`journal-block-${block.id}`} tabIndex={0} onClick={() => setEditingId(block.id)} onKeyDown={e => { if (e.key === "Enter") setEditingId(block.id); }} className={`journal-transcript-source journal-highlighted-text${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}>{renderHighlightedText(block)}</p> : <textarea id={`journal-block-${block.id}`} ref={fitNote} rows={1} wrap="soft" aria-label={`Added text ${index + 1}`} readOnly={editingId !== block.id} tabIndex={editingId === block.id ? 0 : -1} value={block.text} onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditingId(null); e.currentTarget.blur(); } }} onChange={e => { fitNote(e.currentTarget); const changed = e.target.value; update(block.id, value => value.kind === "text" ? { ...value, text: changed, ...updateTextHighlight(value.text, changed, value) } : value); setSelection({ id: block.id, start: e.target.selectionStart, end: e.target.selectionEnd }); }} onSelect={e => setSelection({ id: block.id, start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })} className={`journal-editable-paragraph${editingId === block.id ? " is-editing" : ""}${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}/>}
+                    {block.source ? <p id={`journal-block-${block.id}`} className="journal-transcript-source" style={{ fontSize: `${block.fontSize ?? 16}px` }}>{block.text}</p> : <textarea id={`journal-block-${block.id}`} ref={fitNote} rows={1} wrap="soft" aria-label={`Added text ${index + 1}`} readOnly={editingId !== block.id} tabIndex={editingId === block.id ? 0 : -1} value={block.text} onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditingId(null); e.currentTarget.blur(); } }} onChange={e => { fitNote(e.currentTarget); const changed = e.target.value; update(block.id, value => value.kind === "text" ? { ...value, text: changed } : value); }} className={`journal-editable-paragraph${editingId === block.id ? " is-editing" : ""}${block.style === "note" ? " journal-note-text" : ""}`} style={{ fontSize: `${block.fontSize ?? 16}px` }}/>}
                     {block.source && <span className="journal-source-lock" aria-label="Transcript text is locked">Transcript locked</span>}
-                  </> : <figure className={block.highlight ? "is-photo-highlight" : ""}>{photoUrl(block.photoId) ? <img src={photoUrl(block.photoId)} alt={block.caption || "Private journal photo"} draggable={false} onError={() => { if (retryPhotos.current.has(block.photoId)) return; retryPhotos.current.add(block.photoId); void services.fetchMemoryPhotos(accessToken).then(library => setPhotos(library)).catch(() => {}); }}/> : <div className="journal-photo-pending">Photo preview unavailable · Refresh photos from the inspector</div>}<figcaption><input aria-label="Photo caption" placeholder="Add a caption" value={block.caption ?? ""} onChange={e => update(block.id, value => value.kind === "image" ? { ...value, caption: e.target.value } : value)}/></figcaption></figure>}
+                  </> : <figure>{photoUrl(block.photoId) ? <img src={photoUrl(block.photoId)} alt={block.caption || "Private journal photo"} draggable={false} onError={() => { if (retryPhotos.current.has(block.photoId)) return; retryPhotos.current.add(block.photoId); void services.fetchMemoryPhotos(accessToken).then(library => setPhotos(library)).catch(() => {}); }}/> : <div className="journal-photo-pending">Photo preview unavailable · Refresh photos from the inspector</div>}<figcaption><textarea className="journal-photo-caption" ref={fitNote} rows={1} aria-label="Photo caption" placeholder="Add a caption" value={block.caption ?? ""} onChange={e => { fitNote(e.currentTarget); update(block.id, value => value.kind === "image" ? { ...value, caption: e.target.value } : value); }}/></figcaption></figure>}
                 </section>
               </div>;
             })}
+              </div>
+            </div>)}
           </div>
           <button type="button" className="journal-add-paragraph" onClick={addText}>＋ Add text box</button>
         </fieldset>
@@ -568,7 +621,7 @@ export function JournalPageEditor({ dayKey, timezone, onBack }: { dayKey: string
             <ScrubField label="Angle" value={selectedBlock.rotation ?? 0} min={-30} max={30} unit="°" onChange={n => update(selectedBlock.id, value => ({ ...value, rotation: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, rotation: 0 }))}/>
             <ScrubField label="Horizontal" value={selectedBlock.x ?? 0} min={-X_LIMIT} max={X_LIMIT} unit="mm" onChange={n => update(selectedBlock.id, value => ({ ...value, x: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, x: 0 }))}/>
             <ScrubField label="Vertical" value={selectedBlock.y ?? 0} min={-Y_LIMIT} max={Y_LIMIT} unit="mm" onChange={n => update(selectedBlock.id, value => ({ ...value, y: n }))} onReset={() => update(selectedBlock.id, value => ({ ...value, y: 0 }))}/>
-            <div className="journal-options-actions">{selectedBlock.kind === "text" && !selectedBlock.source && <button type="button" onClick={() => markSelection(selectedBlock.id)}>Highlight selection</button>}{selectedBlock.kind === "text" && !selectedBlock.source && selectedBlock.highlight && <button type="button" onClick={() => update(selectedBlock.id, value => value.kind === "text" ? { ...value, highlight: undefined, highlightStart: undefined, highlightEnd: undefined } : value)}>Clear highlight</button>}{selectedBlock.kind === "image" && <button type="button" onClick={() => void refreshPhotos().catch(e => setError(e instanceof Error ? e.message : "Unable to reload photos."))}>Refresh photos</button>}{!blockIsSource(selectedBlock) && <button type="button" className="journal-delete-block" aria-label={`Delete ${selectedBlock.kind === "text" ? "added text" : "photo"}`} onClick={() => deleteBlock(selectedBlock.id)}>Delete {selectedBlock.kind === "text" ? "text" : "photo"}</button>}</div>
+            <div className="journal-options-actions">{selectedBlock.kind === "image" && <button type="button" onClick={() => void refreshPhotos().catch(e => setError(e instanceof Error ? e.message : "Unable to reload photos."))}>Refresh photos</button>}{!blockIsSource(selectedBlock) && <button type="button" className="journal-delete-block" aria-label={`Delete ${selectedBlock.kind === "text" ? "added text" : "photo"}`} onClick={() => deleteBlock(selectedBlock.id)}>Delete {selectedBlock.kind === "text" ? "text" : "photo"}</button>}</div>
             <p className="journal-inspector-help">Scrub the label sideways or type a number. Use ↺ beside a value to reset only that property. Text boxes grow to show every line, just like the transcript; Height is only a minimum.</p>
           </div> : <div className="journal-inspector-empty"><span aria-hidden="true">✦</span><p>Select a text or photo box to edit its layout here.</p></div>}
         </div> : <div id="journal-layers-panel" role="tabpanel" aria-labelledby="journal-layers-tab" className="journal-layers-panel">

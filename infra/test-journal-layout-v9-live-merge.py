@@ -41,50 +41,27 @@ def page(absolute):
 def check():
     for fixed in (True, False):
         record = page(fixed)
-        html = worker.render_journal_pages_html(BOOK, [record], {})
-        assert 'November 20, 2026' in html and 'Original title' in html
-        assert '<h2>Recording title</h2>' not in html
-        assert 'treatment-notebook' not in html and 'repeating-linear-gradient(' not in html
-        assert 'journal-source-heading' in html
-        assert 'fixed-layout' in html if fixed else 'legacy-layout' in html
+        source = worker.render_journal_pages_html(BOOK, [record], {})
+        assert 'November 20, 2026' in source and 'Original title' in source
+        assert '<h2>Recording title</h2>' not in source
+        assert 'treatment-notebook' not in source and 'repeating-linear-gradient(' not in source
+        assert 'journal-source-heading' in source
+        assert 'fixed-layout' in source if fixed else 'legacy-layout' in source
+        assert 'id="parity-block-0-0"' in source
+        assert 'transform:translate(7mm,5mm) rotate(12deg)' in source
         if fixed:
-            assert 'top:65mm' in html and 'position:absolute' in html
-            assert 'id="journal-block-0-0"' not in html
+            assert 'top:65mm' in source and 'data-fixed-block="true"' in source
         else:
-            assert 'id="journal-block-0-0"' in html
-            assert 'transform:translate(7mm,5mm)' not in html
-
-        html_instances = []
-        class FakeHTML:
-            def __init__(self, string, url_fetcher):
-                self.string = string
-                html_instances.append(self)
-            def write_pdf(self):
-                return b'%PDF mocked\n'
-            def render(self):
-                class Page:
-                    width, height = 793.7, 1122.5
-                    anchors = {
-                        'journal-block-0-0': (200, 250, 370, 300),
-                        'journal-heading-0': (64, 64, 310, 110),
-                    }
-                class Document:
-                    pages = [Page()]
-                    def write_pdf(self):
-                        return b'%PDF mocked\n'
-                return Document()
-        with patch.object(worker, 'HTML', FakeHTML):
-            pdf = worker.write_journal_pages_pdf(BOOK, [record], {})
-        assert pdf.startswith(b'%PDF')
-        if fixed:
-            assert len(html_instances) == 1, 'Absolute page must not apply legacy transform pass'
-        else:
-            assert len(html_instances) == 2, 'Legacy layout correction pass was lost'
-            assert '#journal-block-0-0' in html_instances[1].string, 'Missing measured legacy correction'
-
-    assert callable(worker.journal_print_transforms)
-    assert callable(worker.write_journal_pages_pdf)
-    print('PASS: fixed pages use absolute A4 geometry once; legacy pages retain measured safe transforms')
+            assert 'data-authored-transform="true"' in source
+        # Both layouts render once, then validate the actual geometry before writing.
+        with patch.object(worker, 'HTML') as html, patch.object(worker, 'verify_journal_geometry') as verify:
+            document = html.return_value.render.return_value
+            document.write_pdf.return_value = b'%PDF mocked\n'
+            assert worker.write_journal_pages_pdf(BOOK, [record], {}).startswith(b'%PDF')
+            html.assert_called_once()
+            verify.assert_called_once_with(document, source)
+            document.write_pdf.assert_called_once()
+    print('PASS: fixed and legacy transforms are retained; geometry verification runs before writing')
 
 if __name__ == '__main__':
     check()

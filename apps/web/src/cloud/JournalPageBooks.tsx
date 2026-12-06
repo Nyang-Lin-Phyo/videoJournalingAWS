@@ -96,7 +96,7 @@ export function JournalPageBooks() {
           // Presigned URLs expire after five minutes; renew them for an open collection.
           timer = window.setTimeout(() => void check(), 240000);
         } else if (result.status === "failed") {
-          setError("This PDF could not be generated. Your collection is still saved.");
+          setError("This PDF could not be generated. Your collection is still saved. If a journal box extends outside its page, reopen that journal, adjust the box, save, and create a new collection.");
         }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : "Unable to open the PDF.");
